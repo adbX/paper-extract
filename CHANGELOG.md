@@ -1,0 +1,20 @@
+# Changelog
+
+This file records completed project changes at task level. Entries are newest first and link to commits or artifacts that contain implementation detail.
+
+## 2026-09-12
+
+- **Harden the public checkout boundary.** Default generated catalogs, local configuration, and user-authored prompt and context files are ignored alongside papers and per-paper state. Public project records exclude local deployment and corpus details.
+
+## 2026-09-09
+
+- **Validate Zotero synchronization end to end.** Tagged-paper discovery, in-place PDF conversion, canonical metadata, result harvesting, catalog indexing, identifier search, stale-state detection, and transactional refresh recovery were exercised against the local Zotero API.
+- **Bound and validate live card completions.** Card requests now cap output at 8,192 tokens instead of asking providers to reserve their full implicit output limit. Source validation accepts multiple exact section citations, inclusive page ranges, and specific footnotes, while both prompts require a final source line even for `Not applicable` sections.
+- **Publish the offline-first paper-library skill.** The repository now ships one cross-tool skill that searches structured local state before web retrieval, reads cards before full converted Markdown, uses extracted results only when relevant, and discloses stale or unresolved records. Public setup instructions cover the optional Zotero extra, catalog configuration, OpenCode, Codex, and OMP skill roots, and the matching `AGENTS.md` rule.
+- **Add offline-first command and packaging surface.** The public CLI now reconciles manual and optionally tagged Zotero sources through `sync`, refreshes deterministic catalogs before `index`, `search`, and `list`, resolves configured paths from unrelated working directories, and preserves a ZotMD-free base installation. The closed configuration schema now accepts catalog paths and Zotero tags, while the `zotero` extra declares the supported ZotMD 0.5 boundary.
+- **Make card output deterministic.** Card generation now safely parses one strict YAML envelope, validates the complete body and source anchors, replaces model bibliography and paper links with canonical state, preserves validated analysis fields, and publishes atomically. The packaged and configurable prompts now request the same enforceable structure.
+- **Add deterministic local catalog queries.** Catalog rebuilding reconciles actual artifacts, retains unresolved, inactive, and legacy records, writes stable privacy-safe JSONL, normalizes DOI, arXiv, text, creator, tag, and key searches, and renders human, JSON, JSONL, and TSV results.
+
+## 2026-09-08
+
+- **Add durable paper state and safe single-paper operations.** Deterministic producer frontmatter, complete manual and Zotero source-state contracts, privacy-safe catalog records, stable source fingerprinting, slug collision checks, reusable conversion and card clients, verified result-image confinement, transactional initial conversion and refresh, interruption recovery, and artifact-state reconciliation establish the durable state boundary. Existing PDF-folder commands retain their defaults while refusing partial output that lacks matching state.

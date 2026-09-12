@@ -1,0 +1,18 @@
+[paths]
+pdfs = "papers/pdfs"
+out = "papers/md"
+catalog = "paper-library.jsonl"
+
+[zotero]
+tag = "paper-extract"
+
+[convert]
+mode = "fast"
+force_ocr = false
+ocr_inline_math = true
+highres_dpi = 192
+use_llm = true
+redo_inline_math = false
+
+[card]
+context = "research-focus.md"

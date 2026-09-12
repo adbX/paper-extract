@@ -1,0 +1,33 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# macOS
+.DS_Store
+
+# Secrets and local configuration
+.env*
+/paper-extract.toml
+/research-focus.md
+/card-prompt.md
+
+# Editor / tool caches
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/paper-library/
+.ruff_cache/
+
+# Paper library (PDFs + generated markdown/figures) — user data, regenerable or
+# Zotero-managed, so it is never tracked.
+papers/
+/paper-library.jsonl
+*_paper.json
+.paper-extract-*
