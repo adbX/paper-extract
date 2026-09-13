@@ -10,6 +10,87 @@ import paper_extract
 from paper_extract import convert, results
 
 
+def _write_portable_catalog(tmp_path: Path) -> tuple[Path, Path, Path]:
+    workspace = tmp_path / "workspace"
+    paper_dir = workspace / "papers" / "md" / "portable-paper"
+    results_dir = paper_dir / "results"
+    results_dir.mkdir(parents=True)
+    markdown = paper_dir / "portable-paper.md"
+    markdown.write_text(
+        "# Portable Paper\n\n![](portable-paper_page_1.png)\n", encoding="utf-8"
+    )
+    (paper_dir / "portable-paper_page_1.png").write_bytes(b"portable page")
+    (paper_dir / "portable-paper-card-model.md").write_text(
+        "# Portable card\n", encoding="utf-8"
+    )
+    (results_dir / "INDEX.md").write_text("# Results\n", encoding="utf-8")
+    (results_dir / "figure-1.png").write_bytes(b"portable figure")
+    (results_dir / "table-1.md").write_text("| Result |\n|---|\n", encoding="utf-8")
+    config = workspace / "paper-extract.toml"
+    config.write_text(
+        '[paths]\nout = "papers/md"\ncatalog = "paper-library.jsonl"\n',
+        encoding="utf-8",
+    )
+    catalog = workspace / "paper-library.jsonl"
+    payload = {
+        "artifacts": {
+            "cards": ["papers/md/portable-paper/portable-paper-card-model.md"],
+            "directory": "papers/md/portable-paper",
+            "markdown": "papers/md/portable-paper/portable-paper.md",
+            "preferred_card": (
+                "papers/md/portable-paper/portable-paper-card-model.md"
+            ),
+            "results": [
+                "papers/md/portable-paper/results/INDEX.md",
+                "papers/md/portable-paper/results/figure-1.png",
+                "papers/md/portable-paper/results/table-1.md",
+            ],
+        },
+        "bibliography": {
+            "authors": ["Ada Author"],
+            "citation_key": "authorPortable2026",
+            "collection_keys": ["COLLECTION"],
+            "creators": [
+                {
+                    "creator_type": "author",
+                    "first_name": "Ada",
+                    "last_name": "Author",
+                    "name": "",
+                }
+            ],
+            "doi": "10.1000/portable",
+            "identifiers": [],
+            "publication_date": "2026",
+            "tags": [{"name": "paper-extract", "type": 0}],
+            "title": "Portable Paper",
+            "url": "https://doi.org/10.1000/portable",
+            "venue": "Portable Journal",
+            "venue_fields": [["publicationTitle", "Portable Journal"]],
+            "year": 2026,
+            "zotero_key": "ABCD1234",
+            "zotero_uri": "zotero://select/library/items/ABCD1234",
+        },
+        "canonical_id": "doi:10.1000/portable",
+        "normalized_identifiers": {"doi": ["10.1000/portable"]},
+        "schema_version": 1,
+        "slug": "portable-paper",
+        "source_kind": "zotero",
+        "state": {
+            "active": True,
+            "converted": True,
+            "source_available": True,
+            "stale": False,
+            "unresolved": False,
+        },
+    }
+    catalog.write_text(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        + "\n",
+        encoding="utf-8",
+    )
+    return config, catalog, paper_dir
+
+
 def test_no_config_results_dispatch_preserves_defaults(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -221,56 +302,86 @@ def test_invalid_config_stops_before_dispatch(
     assert called is False
 
 
-def test_catalog_commands_reconcile_from_unrelated_directory(
+def test_catalog_readers_preserve_portable_snapshot_from_unrelated_directory(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    workspace = tmp_path / "workspace"
-    paper_dir = workspace / "papers" / "md" / "legacy-paper"
+    config, catalog, paper_dir = _write_portable_catalog(tmp_path)
     invocation = tmp_path / "invocation"
-    paper_dir.mkdir(parents=True)
     invocation.mkdir()
-    (paper_dir / "legacy-paper.md").write_text("# Legacy Paper\n", encoding="utf-8")
-    config = workspace / "paper-extract.toml"
-    config.write_text(
-        '[paths]\nout = "papers/md"\ncatalog = "paper-library.jsonl"\n',
-        encoding="utf-8",
-    )
     monkeypatch.chdir(invocation)
-
-    paper_extract.main(["--config", str(config), "index"])
-    indexed = capsys.readouterr().out
-    assert "Indexed 1 papers" in indexed
-    assert (workspace / "paper-library.jsonl").is_file()
+    before = catalog.read_bytes()
 
     paper_extract.main(
         [
             "--config",
             str(config),
             "search",
-            "legacy-paper",
+            "https://doi.org/10.1000/PORTABLE",
             "--field",
-            "title",
+            "doi",
             "--json",
         ]
     )
     search_output = json.loads(capsys.readouterr().out)
-    assert search_output[0]["matched_fields"] == ["title"]
-    assert search_output[0]["record"]["artifacts"]["directory"] == str(paper_dir)
+    assert search_output[0]["matched_fields"] == ["doi"]
+    record = search_output[0]["record"]
+    assert record["canonical_id"] == "doi:10.1000/portable"
+    assert record["bibliography"]["zotero_key"] == "ABCD1234"
+    artifacts = record["artifacts"]
+    assert artifacts["directory"] == str(paper_dir)
+    assert Path(artifacts["markdown"]).read_text(encoding="utf-8").endswith(
+        "![](portable-paper_page_1.png)\n"
+    )
+    assert (paper_dir / "portable-paper_page_1.png").is_file()
+    assert Path(artifacts["preferred_card"]).is_file()
+    assert all(Path(path).is_file() for path in artifacts["results"])
+    assert catalog.read_bytes() == before
 
     paper_extract.main(["--config", str(config), "list", "--format", "jsonl"])
     jsonl_record = json.loads(capsys.readouterr().out)
-    assert jsonl_record["artifacts"]["directory"] == str(paper_dir)
+    assert jsonl_record["canonical_id"] == "doi:10.1000/portable"
+    assert jsonl_record["bibliography"]["citation_key"] == "authorPortable2026"
+    assert catalog.read_bytes() == before
 
     paper_extract.main(["--config", str(config), "list", "--format", "tsv"])
     assert capsys.readouterr().out.split("\t", 1)[0] == str(paper_dir)
+    assert catalog.read_bytes() == before
+    assert not list(paper_dir.glob("*_paper.json"))
+
+
+@pytest.mark.parametrize("command", [("search", "paper"), ("list",)])
+@pytest.mark.parametrize("contents", [None, b"{not json}\n"], ids=["missing", "malformed"])
+def test_catalog_readers_require_valid_existing_catalog(
+    tmp_path: Path, command: tuple[str, ...], contents: bytes | None
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    config = workspace / "paper-extract.toml"
+    config.write_text('''[paths]
+catalog = "paper-library.jsonl"
+''', encoding="utf-8")
+    catalog = workspace / "paper-library.jsonl"
+    if contents is not None:
+        catalog.write_bytes(contents)
+
+    with pytest.raises(
+        SystemExit, match=r"paper-extract index.*paper-extract sync"
+    ):
+        paper_extract.main(["--config", str(config), *command])
+
+    if contents is None:
+        assert not catalog.exists()
+    else:
+        assert catalog.read_bytes() == contents
 
 
 def test_search_rejects_unknown_field(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    (tmp_path / "paper-library.jsonl").write_bytes(b"")
 
     with pytest.raises(SystemExit, match="unsupported search field"):
         paper_extract.main(["search", "paper", "--field", "abstract"])

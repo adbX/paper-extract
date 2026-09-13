@@ -283,17 +283,24 @@ def main(argv: list[str] | None = None) -> None:
         from . import library
 
         workspace = config.source.parent if config.source else Path.cwd()
-        entries = library.rebuild(
-            workspace,
-            Path(config.paths.out),
-            Path(config.paths.catalog),
-            preferred_model=config.card.model,
-        )
+        catalog_path = Path(config.paths.catalog)
         if args.command == "index":
-            print(
-                f"Indexed {len(entries)} papers -> {Path(config.paths.catalog).resolve()}"
+            entries = library.rebuild(
+                workspace,
+                Path(config.paths.out),
+                catalog_path,
+                preferred_model=config.card.model,
             )
-        elif args.command == "search":
+            print(f"Indexed {len(entries)} papers -> {catalog_path.resolve()}")
+            return
+        try:
+            entries = library.load(catalog_path)
+        except ValueError as exc:
+            raise SystemExit(
+                f"error: {exc}; run 'paper-extract index' or "
+                "'paper-extract sync' on the catalog writer"
+            ) from exc
+        if args.command == "search":
             try:
                 matches = library.search(entries, args.query, field=args.field)
             except ValueError as exc:
