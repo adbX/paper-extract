@@ -5,6 +5,7 @@ This file records completed project changes at task level. Entries are newest fi
 ## 2026-09-17
 
 - **Make empty result harvesting converge.** Papers with no harvestable figures or tables now receive a deterministic zero-item results index, so `sync` recognizes the stage as complete instead of scheduling it forever.
+- **Clarify the card tag contract.** The packaged prompt now states the allowed vocabulary separately and demonstrates the minimum three-entry YAML list, preventing models from treating the cardinality instruction as one tag value.
 
 ## 2026-09-13
 

@@ -131,7 +131,8 @@ def test_packaged_prompt_has_generic_fallback() -> None:
     assert card.CONTEXT_SENTINEL not in prompt
     assert card.NO_CONTEXT in prompt
     assert 'authors:\n  - "<author>"' in prompt
-    assert 'tags:\n  - "<3–6 lowercase values' in prompt
+    assert "Choose three to six distinct lowercase tags" in prompt
+    assert 'tags:\n  - "<tag 1>"\n  - "<tag 2>"\n  - "<tag 3>"' in prompt
     assert "Return only the card" in prompt
 
 
