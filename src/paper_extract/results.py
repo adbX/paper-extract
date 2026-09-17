@@ -562,21 +562,6 @@ def harvest_one(
         allowed_images=allowed_images,
     )
     llm = _llm_usage(paper_dir, slug)
-    if not items:
-        if results_dir.exists() and force:
-            results_dir.replace(backup)
-            try:
-                record_artifacts(paper_dir, slug)
-            except BaseException:
-                backup.replace(results_dir)
-                raise
-            try:
-                shutil.rmtree(backup)
-            except OSError:
-                pass
-        else:
-            record_artifacts(paper_dir, slug)
-        return Harvest(0, "no items", orphans, llm)
 
     staging = Path(tempfile.mkdtemp(dir=paper_dir, prefix=".paper-extract-results-"))
     try:
@@ -620,7 +605,7 @@ def harvest_one(
     finally:
         if staging.exists():
             shutil.rmtree(staging)
-    return Harvest(len(items), "harvested", orphans, llm)
+    return Harvest(len(items), "no items" if not items else "harvested", orphans, llm)
 
 
 def harvest(paper_dir: Path, force: bool) -> Harvest:

@@ -2,6 +2,10 @@
 
 This file records completed project changes at task level. Entries are newest first and link to commits or artifacts that contain implementation detail.
 
+## 2026-09-17
+
+- **Make empty result harvesting converge.** Papers with no harvestable figures or tables now receive a deterministic zero-item results index, so `sync` recognizes the stage as complete instead of scheduling it forever.
+
 ## 2026-09-13
 
 - **Separate catalog writers from offline readers.** `sync` and `index` remain the deliberate catalog writers, while `search` and `list` strictly validate and read an existing portable snapshot without discovery or mutation. The test suite now removes inherited catalog and OpenRouter configuration before every test, preventing ordinary public checks from reaching a private workspace.

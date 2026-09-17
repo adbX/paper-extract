@@ -88,7 +88,9 @@ def test_harvest_ignores_images_outside_the_paper_directory(tmp_path: Path) -> N
     harvested = harvest_one(paper_dir, "paper", force=True)
 
     assert harvested.status == "no items"
-    assert not (paper_dir / "results").exists()
+    results_dir = paper_dir / "results"
+    assert sorted(path.name for path in results_dir.iterdir()) == ["INDEX.md"]
+    assert "0 items harvested" in (results_dir / "INDEX.md").read_text(encoding="utf-8")
 
 
 def test_harvest_does_not_copy_state_referenced_as_an_image(tmp_path: Path) -> None:
@@ -105,7 +107,9 @@ def test_harvest_does_not_copy_state_referenced_as_an_image(tmp_path: Path) -> N
     harvested = harvest_one(paper_dir, "paper", force=True)
 
     assert harvested.status == "no items"
-    assert not (paper_dir / "results").exists()
+    results_dir = paper_dir / "results"
+    assert sorted(path.name for path in results_dir.iterdir()) == ["INDEX.md"]
+    assert "0 items harvested" in (results_dir / "INDEX.md").read_text(encoding="utf-8")
 
 
 def test_harvest_copies_a_verified_conversion_image(tmp_path: Path) -> None:

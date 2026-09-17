@@ -575,6 +575,45 @@ def test_sync_runs_local_pipeline_and_reuses_complete_output(
     )
 
 
+def test_sync_converges_when_paper_has_no_harvestable_results(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config, pdfs = configured_workspace(tmp_path)
+    (pdfs / "Paper.pdf").write_bytes(b"pdf")
+
+    def convert_without_results(
+        _converter: object, _source: Path, destination: Path, slug: str
+    ) -> ConversionArtifacts:
+        markdown = destination / f"{slug}.md"
+        metadata = destination / f"{slug}_meta.json"
+        markdown.write_text("No figures or tables.\n", encoding="utf-8")
+        metadata.write_text('{"page_stats": []}\n', encoding="utf-8")
+        return ConversionArtifacts(markdown, metadata, (), 1, 0)
+
+    monkeypatch.setattr(sync, "convert_one", convert_without_results)
+    monkeypatch.setattr(
+        "paper_extract.convert.create_converter", lambda *_args: object()
+    )
+    options = {
+        "refresh_changed": False,
+        "generate_cards": False,
+        "harvest_results": True,
+        "api_key": None,
+        "card_base_url": "https://example.invalid",
+    }
+
+    sync.run(config, dry_run=False, **options)
+    capsys.readouterr()
+    index = tmp_path / "papers" / "md" / "paper" / "results" / "INDEX.md"
+    assert "0 items harvested" in index.read_text(encoding="utf-8")
+
+    sync.run(config, dry_run=True, **options)
+
+    assert "results=0" in capsys.readouterr().out
+
+
 def test_sync_marks_changed_and_removed_sources_without_deleting_output(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
