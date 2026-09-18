@@ -496,7 +496,7 @@ def search(
             needle = (
                 normalize_doi(query)
                 if candidate == "doi"
-                else normalize_arxiv(query)
+                else ARXIV_VERSION_RE.sub("", normalize_arxiv(query))
                 if candidate == "arxiv"
                 else normalize_text(query)
             )

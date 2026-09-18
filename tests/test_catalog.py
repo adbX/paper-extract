@@ -359,10 +359,12 @@ def test_catalog_search_normalizes_identifiers_and_resolves_output_paths(
     doi = library.search(entries, "HTTPS://DOI.ORG/10.1000/EXAMPLE")
     base_arxiv = library.search(entries, "2401.01234", field="arxiv")
     versioned_arxiv = library.search(entries, "arXiv:2401.01234v2")
+    other_version_arxiv = library.search(entries, "arXiv:2401.01234v9")
 
     assert doi[0].matched_fields == ("doi",)
     assert base_arxiv[0].entry.record.slug == "paper"
     assert versioned_arxiv[0].matched_fields == ("arxiv",)
+    assert other_version_arxiv[0].matched_fields == ("arxiv",)
     output = json.loads(library.render_json(doi, tmp_path))
     assert output[0]["record"]["artifacts"]["directory"] == str(
         tmp_path / "papers" / "md" / "paper"

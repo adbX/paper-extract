@@ -6,6 +6,7 @@ This file records completed project changes at task level. Entries are newest fi
 
 - **Make empty result harvesting converge.** Papers with no harvestable figures or tables now receive a deterministic zero-item results index, so `sync` recognizes the stage as complete instead of scheduling it forever.
 - **Clarify the card tag contract.** The packaged prompt now states the allowed vocabulary separately and demonstrates the minimum three-entry YAML list, preventing models from treating the cardinality instruction as one tag value.
+- **Normalize versioned arXiv searches.** Version suffixes on arXiv queries now resolve the same catalog record even when Zotero stores only the base identifier or a different paper version.
 
 ## 2026-09-13
 
