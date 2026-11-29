@@ -1,6 +1,14 @@
 # Changelog
 
-This file records completed project changes at task level. Entries are newest first and link to commits or artifacts that contain implementation detail.
+## 0.2.0 (unreleased)
+
+- Install the base CLI from GitHub for manual PDFs and offline catalog queries. The optional `zotero` extra uses the published ZotMD 0.6 dependency; neither install needs another checkout.
+- Include `six`, which Marker 2.0.0 needs for Markdown conversion even when its other dependencies do not install it.
+- Discover all non-trashed top-level bibliographic items through Zotero's local API rather than filtering by tag. Convert eligible, already-local managed PDFs; use `select-attachment` to resolve ambiguous choices without modifying Zotero.
+- Preview exact jobs with `sync --dry-run` and approve processing interactively or with `--yes`. Local execution remains the default. Scoped sync uses repeatable `--source-id`; paid requests have no automatic retries.
+- Record source identity, document hashes, generation provenance, and artifact checksums in portable manifests. Use `migration-check` to assess existing bundles without writes and `migration-adopt --paper` to adopt one verified bundle without regeneration.
+- Optionally submit approved jobs to a separate worker via rsync over SSH. `status` inspects an accepted batch; `sync --fetch-only` retrieves verified complete bundles for local publication without new model requests.
+- Accept one to six distinct controlled-vocabulary tags per card. `worker revalidate-card` can recheck a retained response against its original inputs without requesting another card.
 
 ## 2026-09-17
 

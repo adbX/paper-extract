@@ -6,7 +6,7 @@ import json
 import os
 import re
 import unicodedata
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Sequence, cast
 from urllib.parse import unquote
@@ -19,10 +19,8 @@ from .catalog import (
     IdentifierState,
     TagState,
     atomic_write,
-    catalog_record,
-    load_state,
-    record_artifacts,
 )
+from .manifest import PaperManifest, load_manifest, verify_artifacts
 
 FIELDS = (
     "doi",
@@ -171,10 +169,56 @@ def _legacy(
     )
 
 
+def _manifest_entry(
+    manifest: PaperManifest,
+    paper_dir: Path,
+    workspace: Path,
+    preferred_model: str | None,
+) -> LibraryRecord:
+    valid = not verify_artifacts(paper_dir, manifest)
+    publishable = manifest.status.converted and (
+        manifest.source.kind == "manual" or manifest.status.complete
+    )
+    expose = valid and publishable
+    relative = _relative(paper_dir, workspace)
+    markdown = manifest.artifacts.markdown
+    cards = tuple(
+        _relative(paper_dir / card.artifact.path, workspace)
+        for card in manifest.artifacts.cards
+    )
+    results = tuple(
+        _relative(paper_dir / artifact.path, workspace)
+        for artifact in manifest.artifacts.results
+    )
+    return _entry(
+        CatalogRecord(
+            schema_version=STATE_SCHEMA_VERSION,
+            canonical_id=manifest.source.canonical_id,
+            source_kind=manifest.source.kind,
+            slug=manifest.slug,
+            bibliography=manifest.bibliography,
+            artifact_directory=relative if expose else None,
+            markdown=(
+                _relative(paper_dir / markdown.path, workspace)
+                if expose and markdown
+                else None
+            ),
+            cards=cards if expose else (),
+            results=results if expose else (),
+            active=manifest.status.active,
+            source_available=manifest.status.source_available,
+            converted=manifest.status.converted and valid,
+            stale=manifest.status.stale,
+            unresolved=manifest.status.unresolved or not valid or not publishable,
+        ),
+        preferred_model,
+    )
+
+
 def discover(
     workspace: Path, out_dir: Path, *, preferred_model: str | None = None
 ) -> tuple[LibraryRecord, ...]:
-    """Reconcile state and actual artifacts, including recognizable legacy output."""
+    """Reconcile portable manifests and recognizable legacy output."""
     if not out_dir.is_dir():
         return ()
     entries: list[LibraryRecord] = []
@@ -185,37 +229,17 @@ def discover(
         for path in out_dir.iterdir()
         if path.is_dir() and not path.name.startswith(".paper-extract-")
     ):
-        states = tuple(sorted(paper_dir.glob("*_paper.json")))
-        if len(states) > 1:
-            raise ValueError(f"multiple state files in {paper_dir.name!r}")
-        if states:
-            state = load_state(states[0])
+        manifests = tuple(sorted(paper_dir.glob("*_manifest.json")))
+        if len(manifests) > 1:
+            raise ValueError(f"multiple manifests in {paper_dir.name!r}")
+        if manifests:
+            manifest = load_manifest(manifests[0])
             if (
-                state.slug != paper_dir.name
-                or states[0].name != f"{state.slug}_paper.json"
+                manifest.slug != paper_dir.name
+                or manifests[0].name != f"{manifest.slug}_manifest.json"
             ):
-                raise ValueError(f"state slug does not match {paper_dir.name!r}")
-            reconciled = record_artifacts(paper_dir, state.slug)
-            assert reconciled is not None
-            state = reconciled
-            record = catalog_record(state, paper_dir=paper_dir, workspace=workspace)
-            markdown_exists = bool(
-                record.markdown and (workspace / record.markdown).is_file()
-            )
-            metadata_exists = bool(
-                state.artifacts.metadata
-                and (paper_dir / state.artifacts.metadata).is_file()
-            )
-            if record.converted and not (markdown_exists and metadata_exists):
-                record = replace(
-                    record,
-                    artifact_directory=None,
-                    markdown=None,
-                    converted=False,
-                    stale=False,
-                    unresolved=True,
-                )
-            entry = _entry(record, preferred_model)
+                raise ValueError(f"manifest slug does not match {paper_dir.name!r}")
+            entry = _manifest_entry(manifest, paper_dir, workspace, preferred_model)
         elif (paper_dir / f"{paper_dir.name}.md").is_file():
             entry = _legacy(paper_dir, workspace, preferred_model)
         else:

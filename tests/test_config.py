@@ -24,6 +24,21 @@ def test_no_config_preserves_relative_defaults() -> None:
     assert config.card.context is None
     assert config.card.prompt is None
     assert config.zotero is None
+    assert config.execution.mode == "local"
+    assert config.execution.remote is None
+
+
+def test_public_example_uses_only_local_workspace_paths(tmp_path: Path) -> None:
+    example = Path(__file__).resolve().parents[1] / "paper-extract.example.toml"
+    selected = write_config(tmp_path, example.read_text(encoding="utf-8"))
+    config = load_config(str(selected))
+
+    assert config.execution.mode == "local"
+    assert config.execution.remote is None
+    assert config.zotero is None
+    assert Path(config.paths.pdfs).is_relative_to(tmp_path)
+    assert Path(config.paths.out).is_relative_to(tmp_path)
+    assert Path(config.paths.catalog).is_relative_to(tmp_path)
 
 
 def test_config_loads_typed_values_and_resolves_paths(tmp_path: Path) -> None:
@@ -49,7 +64,16 @@ model = "provider/card"
 context = "prompts/focus.md"
 
 [zotero]
-tag = "research-library"
+attachment_selections = "state/attachment-selections.toml"
+
+[execution]
+mode = "remote"
+
+[execution.remote]
+ssh_host = "paper-worker"
+workspace = "/srv/paper-extract"
+executable = "/home/worker/.local/bin/paper-extract"
+rsync_path = "/opt/homebrew/bin/rsync"
 """,
     )
 
@@ -69,7 +93,30 @@ tag = "research-library"
     assert config.card.model == "provider/card"
     assert config.card.context == str((tmp_path / "prompts/focus.md").resolve())
     assert config.zotero is not None
-    assert config.zotero.tag == "research-library"
+    assert config.zotero.attachment_selections == str(
+        (tmp_path / "state/attachment-selections.toml").resolve()
+    )
+    assert config.execution.mode == "remote"
+    assert config.execution.remote is not None
+    assert config.execution.remote.ssh_host == "paper-worker"
+    assert config.execution.remote.workspace == "/srv/paper-extract"
+    assert config.execution.remote.executable == "/home/worker/.local/bin/paper-extract"
+    assert config.execution.remote.rsync_path == "/opt/homebrew/bin/rsync"
+
+
+def test_remote_executable_defaults_to_command_name(tmp_path: Path) -> None:
+    config = load_config(
+        str(
+            write_config(
+                tmp_path,
+                "[execution.remote]\nssh_host = 'worker'\nworkspace = '/srv/worker'\n",
+            )
+        )
+    )
+
+    assert config.execution.remote is not None
+    assert config.execution.remote.executable == "paper-extract"
+    assert config.execution.remote.rsync_path == "rsync"
 
 
 def test_config_defaults_become_workspace_relative(tmp_path: Path) -> None:
@@ -102,7 +149,34 @@ def test_config_defaults_become_workspace_relative(tmp_path: Path) -> None:
             "credentials are not allowed",
         ),
         ("[zotero]\nextra = true", "unknown key zotero.extra"),
-        ("[zotero]\ntag = '  '", "zotero.tag must not be empty"),
+        (
+            "[zotero]\nattachment_selections = '  '",
+            "zotero.attachment_selections must not be empty",
+        ),
+        (
+            "[execution]\nmode = 'automatic'",
+            "execution.mode must be 'local' or 'remote'",
+        ),
+        (
+            "[execution]\nmode = 'remote'",
+            "requires an \\[execution.remote\\] table",
+        ),
+        (
+            "[execution.remote]\nextra = true",
+            "unknown key execution.remote.extra",
+        ),
+        (
+            "[execution]\nmode = 'remote'\n[execution.remote]\nssh_host = ''\nworkspace = '/srv/worker'",
+            "execution.remote.ssh_host must not be empty",
+        ),
+        (
+            "[execution.remote]\nssh_host = 'worker'\nworkspace = '/srv/worker'\nexecutable = ''",
+            "execution.remote.executable must not be empty",
+        ),
+        (
+            "[execution.remote]\nssh_host = 'worker'\nworkspace = '/srv/worker'\nrsync_path = ''",
+            "execution.remote.rsync_path must not be empty",
+        ),
     ],
 )
 def test_config_rejects_invalid_schema(tmp_path: Path, text: str, message: str) -> None:

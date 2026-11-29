@@ -29,6 +29,21 @@ from paper_extract.catalog import (
     write_frontmatter,
     write_state,
 )
+from paper_extract.manifest import (
+    MANIFEST_SCHEMA_VERSION,
+    ArtifactInventory,
+    CardArtifact,
+    ContentFingerprint,
+    ConversionProvenance,
+    DiscoveryProvenance,
+    ManifestStatus,
+    PaperManifest,
+    SelectedDocument,
+    SourceIdentity,
+    artifact_file,
+    manifest_path,
+    write_manifest,
+)
 
 
 def make_state(tmp_path: Path) -> PaperState:
@@ -285,26 +300,78 @@ def _write_catalog_fixture(tmp_path: Path) -> tuple[Path, Path]:
     (paper_dir / "paper.md").write_text("paper", encoding="utf-8")
     (paper_dir / "paper_meta.json").write_text("{}\n", encoding="utf-8")
     (paper_dir / "paper-card-model.md").write_text("card", encoding="utf-8")
+    (paper_dir / "image.png").write_bytes(b"image")
     (paper_dir / "paper-card-other.md").write_text("card", encoding="utf-8")
     (results / "INDEX.md").write_text("index", encoding="utf-8")
     state = make_state(tmp_path)
-    state = replace(
-        state,
-        bibliography=replace(
-            state.bibliography,
-            identifiers=(
-                *state.bibliography.identifiers,
-                IdentifierState(
-                    "arxiv",
-                    "arXiv:2401.01234v2",
-                    "2401.01234v2",
-                    ("2401.01234",),
-                    "extra",
-                ),
+    bibliography = replace(
+        state.bibliography,
+        identifiers=(
+            *state.bibliography.identifiers,
+            IdentifierState(
+                "arxiv",
+                "arXiv:2401.01234v2",
+                "2401.01234v2",
+                ("2401.01234",),
+                "extra",
             ),
         ),
     )
-    write_state(state_path(paper_dir, "paper"), state)
+    manifest = PaperManifest(
+        schema_version=MANIFEST_SCHEMA_VERSION,
+        source=SourceIdentity(
+            kind="zotero",
+            canonical_id="zotero:user:0:ABCD1234",
+            library_type="user",
+            library_id=0,
+            item_key="ABCD1234",
+            item_type="journalArticle",
+        ),
+        discovery=DiscoveryProvenance(
+            server_id="server", item_version=42, attachment_version=41
+        ),
+        slug="paper",
+        bibliography=bibliography,
+        document=SelectedDocument("WXYZ5678", ContentFingerprint("a" * 64, 3)),
+        artifacts=ArtifactInventory(
+            markdown=artifact_file(paper_dir / "paper.md", root=paper_dir),
+            metadata=artifact_file(paper_dir / "paper_meta.json", root=paper_dir),
+            images=(artifact_file(paper_dir / "image.png", root=paper_dir),),
+            cards=(
+                CardArtifact(
+                    artifact_file(paper_dir / "paper-card-model.md", root=paper_dir),
+                    model=None,
+                    prompt_sha256=None,
+                    input_sha256=None,
+                    provenance="legacy-observed",
+                ),
+                CardArtifact(
+                    artifact_file(paper_dir / "paper-card-other.md", root=paper_dir),
+                    model=None,
+                    prompt_sha256=None,
+                    input_sha256=None,
+                    provenance="legacy-observed",
+                ),
+            ),
+            results=(artifact_file(results / "INDEX.md", root=paper_dir),),
+        ),
+        status=ManifestStatus(
+            source_available=True,
+            converted=True,
+            complete=True,
+            stale=False,
+            unresolved=False,
+            active=True,
+            last_outcome="migrated",
+        ),
+        conversion=ConversionProvenance(
+            settings=state.provenance.conversion,
+            marker_version=state.provenance.marker_version,
+            paper_extract_version=state.provenance.paper_extract_version,
+            provenance="legacy-observed",
+        ),
+    )
+    write_manifest(manifest_path(paper_dir, "paper"), manifest)
     return out_dir, paper_dir
 
 
@@ -337,8 +404,11 @@ def test_catalog_rebuild_is_deterministic_private_and_reconciles_artifacts(
         tmp_path, out_dir, catalog, preferred_model="provider/model"
     )
 
-    assert updated[0].preferred_card.endswith("paper-card-new.md")
+    assert updated[0].preferred_card is None
+    assert updated[0].record.artifact_directory is None
+    assert updated[0].record.unresolved is True
     assert updated[0].record.results == ()
+    assert library.render_tsv(updated, tmp_path).split("\t")[:2] == ["", ""]
     assert catalog.read_bytes() != first
 
 

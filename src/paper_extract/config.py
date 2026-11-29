@@ -10,7 +10,7 @@ DEFAULT_CONVERT_MODEL = "google/gemini-3.5-flash"
 DEFAULT_PDFS = "papers/pdfs"
 DEFAULT_OUT = "papers/md"
 DEFAULT_CATALOG = "paper-library.jsonl"
-DEFAULT_ZOTERO_TAG = "paper-extract"
+DEFAULT_ATTACHMENT_SELECTIONS = "attachment-selections.toml"
 
 
 class ConfigError(ValueError):
@@ -26,7 +26,21 @@ class PathsConfig:
 
 @dataclass(frozen=True)
 class ZoteroConfig:
-    tag: str
+    attachment_selections: str
+
+
+@dataclass(frozen=True)
+class RemoteExecutionConfig:
+    ssh_host: str
+    workspace: str
+    executable: str
+    rsync_path: str
+
+
+@dataclass(frozen=True)
+class ExecutionConfig:
+    mode: str
+    remote: RemoteExecutionConfig | None
 
 
 @dataclass(frozen=True)
@@ -54,6 +68,7 @@ class Config:
     convert: ConvertConfig
     card: CardConfig
     zotero: ZoteroConfig | None
+    execution: ExecutionConfig
 
 
 def _defaults(source: Path | None = None) -> Config:
@@ -79,6 +94,7 @@ def _defaults(source: Path | None = None) -> Config:
             model=DEFAULT_CONVERT_MODEL,
         ),
         card=CardConfig(model=DEFAULT_MODEL, context=None, prompt=None),
+        execution=ExecutionConfig(mode="local", remote=None),
         zotero=None,
     )
 
@@ -161,11 +177,12 @@ def load_config(path_value: str | None) -> Config:
         raise ConfigError(f"cannot read config {source}: {exc}") from exc
 
     _reject_credentials(data)
-    _check_keys(data, {"paths", "convert", "card", "zotero"}, "config")
+    _check_keys(data, {"paths", "convert", "card", "zotero", "execution"}, "config")
     paths = _table(data, "paths")
     convert = _table(data, "convert")
     card = _table(data, "card")
     zotero = _table(data, "zotero")
+    execution = _table(data, "execution")
     _check_keys(paths, {"pdfs", "out", "catalog"}, "paths")
     _check_keys(
         convert,
@@ -181,7 +198,16 @@ def load_config(path_value: str | None) -> Config:
         "convert",
     )
     _check_keys(card, {"model", "context", "prompt"}, "card")
-    _check_keys(zotero, {"tag"}, "zotero")
+    _check_keys(zotero, {"attachment_selections"}, "zotero")
+    _check_keys(execution, {"mode", "remote"}, "execution")
+    remote = execution.get("remote", {})
+    if not isinstance(remote, dict):
+        raise ConfigError("execution.remote must be a TOML table")
+    _check_keys(
+        remote,
+        {"ssh_host", "workspace", "executable", "rsync_path"},
+        "execution.remote",
+    )
 
     defaults = _defaults(source)
     mode = convert.get("mode", defaults.convert.mode)
@@ -197,6 +223,25 @@ def load_config(path_value: str | None) -> Config:
     prompt = _optional_string(card, "prompt", "card")
     if context is not None and prompt is not None:
         raise ConfigError("card.context and card.prompt are mutually exclusive")
+    execution_mode = _string(execution, "mode", "local", "execution")
+    if execution_mode not in {"local", "remote"}:
+        raise ConfigError("execution.mode must be 'local' or 'remote'")
+    remote_config = (
+        RemoteExecutionConfig(
+            ssh_host=_string(remote, "ssh_host", "", "execution.remote"),
+            workspace=_string(remote, "workspace", "", "execution.remote"),
+            executable=_string(
+                remote, "executable", "paper-extract", "execution.remote"
+            ),
+            rsync_path=_string(remote, "rsync_path", "rsync", "execution.remote"),
+        )
+        if "remote" in execution
+        else None
+    )
+    if execution_mode == "remote" and remote_config is None:
+        raise ConfigError(
+            "execution.mode 'remote' requires an [execution.remote] table"
+        )
 
     root = source.parent
     return Config(
@@ -232,8 +277,19 @@ def load_config(path_value: str | None) -> Config:
             prompt=_path(prompt, root) if prompt is not None else None,
         ),
         zotero=(
-            ZoteroConfig(tag=_string(zotero, "tag", DEFAULT_ZOTERO_TAG, "zotero"))
+            ZoteroConfig(
+                attachment_selections=_path(
+                    _string(
+                        zotero,
+                        "attachment_selections",
+                        DEFAULT_ATTACHMENT_SELECTIONS,
+                        "zotero",
+                    ),
+                    root,
+                )
+            )
             if "zotero" in data
             else None
         ),
+        execution=ExecutionConfig(mode=execution_mode, remote=remote_config),
     )

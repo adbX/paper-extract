@@ -17,6 +17,7 @@ wheels/
 /paper-extract.toml
 /research-focus.md
 /card-prompt.md
+/attachment-selections.toml
 
 # Editor / tool caches
 .claude/*

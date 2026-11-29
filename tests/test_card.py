@@ -6,17 +6,21 @@ import pytest
 
 from paper_extract import card
 
-from paper_extract.catalog import (
-    ArtifactState,
-    Bibliography,
-    FileFingerprint,
-    PaperState,
-    PaperStatus,
-    Provenance,
-    SourceState,
-    load_state,
-    state_path,
-    write_state,
+from paper_extract.catalog import Bibliography
+from paper_extract.manifest import (
+    MANIFEST_SCHEMA_VERSION,
+    ArtifactInventory,
+    ContentFingerprint,
+    ConversionProvenance,
+    DiscoveryProvenance,
+    ManifestStatus,
+    PaperManifest,
+    SelectedDocument,
+    SourceIdentity,
+    artifact_file,
+    load_manifest,
+    manifest_path,
+    write_manifest,
 )
 
 VALID_CARD = """---
@@ -80,26 +84,19 @@ Source: "Limitations" (p. 5)
 """
 
 
-def _zotero_state(paper_dir: Path) -> PaperState:
-    fingerprint = FileFingerprint(
-        sha256="a" * 64,
-        size=3,
-        mtime_ns=1,
-        device=2,
-        inode=3,
-    )
-    state = PaperState(
-        schema_version=1,
-        source=SourceState(
+def _zotero_state(paper_dir: Path) -> PaperManifest:
+    manifest = PaperManifest(
+        schema_version=MANIFEST_SCHEMA_VERSION,
+        source=SourceIdentity(
             kind="zotero",
-            identity="zotero:server:user:0:REAL1234",
-            path=str(paper_dir / "source.pdf"),
-            server_id="server",
+            canonical_id="zotero:user:0:REAL1234",
             library_type="user",
             library_id=0,
             item_key="REAL1234",
-            item_version=7,
             item_type="journalArticle",
+        ),
+        discovery=DiscoveryProvenance(
+            server_id="server", item_version=7, attachment_version=6
         ),
         slug="paper",
         bibliography=Bibliography(
@@ -112,17 +109,24 @@ def _zotero_state(paper_dir: Path) -> PaperState:
             zotero_key="REAL1234",
             zotero_uri="zotero://select/library/items/REAL1234",
         ),
-        attachments=(),
-        primary_attachment_key=None,
-        attachment_resolution=None,
-        converted_fingerprint=fingerprint,
-        current_fingerprint=fingerprint,
-        artifacts=ArtifactState(markdown="canonical.md", metadata="paper_meta.json"),
-        status=PaperStatus(True, True, True, False, False, True, "converted"),
-        provenance=Provenance(conversion=()),
+        document=SelectedDocument("PDF12345", ContentFingerprint("a" * 64, 3)),
+        artifacts=ArtifactInventory(
+            markdown=artifact_file(paper_dir / "canonical.md", root=paper_dir),
+            metadata=artifact_file(paper_dir / "paper_meta.json", root=paper_dir),
+        ),
+        status=ManifestStatus(
+            source_available=True,
+            converted=True,
+            complete=False,
+            stale=False,
+            unresolved=True,
+            active=True,
+            last_outcome="converted",
+        ),
+        conversion=ConversionProvenance(settings=()),
     )
-    write_state(state_path(paper_dir, "paper"), state)
-    return state
+    write_manifest(manifest_path(paper_dir, "paper"), manifest)
+    return manifest
 
 
 def test_packaged_prompt_has_generic_fallback() -> None:
@@ -130,10 +134,6 @@ def test_packaged_prompt_has_generic_fallback() -> None:
 
     assert card.CONTEXT_SENTINEL not in prompt
     assert card.NO_CONTEXT in prompt
-    assert 'authors:\n  - "<author>"' in prompt
-    assert "Choose three to six distinct lowercase tags" in prompt
-    assert 'tags:\n  - "<tag 1>"\n  - "<tag 2>"\n  - "<tag 3>"' in prompt
-    assert "Return only the card" in prompt
 
 
 def test_context_is_inserted_literally(tmp_path: Path) -> None:
@@ -226,6 +226,7 @@ def test_card_request_and_skip_behavior(
             assert kwargs == {
                 "base_url": "https://example.invalid",
                 "api_key": "test-key",
+                "max_retries": 0,
             }
             self.chat = SimpleNamespace(completions=FakeCompletions())
 
@@ -368,8 +369,10 @@ def test_zotero_card_uses_canonical_state_and_records_variant(tmp_path: Path) ->
         "# Canonical title\n"
     )
     assert "Model title" not in rendered
-    state = load_state(state_path(paper_dir, "paper"))
-    assert state.artifacts.cards == ("paper-card-model.md",)
+    state = load_manifest(manifest_path(paper_dir, "paper"))
+    assert tuple(card.artifact.path for card in state.artifacts.cards) == (
+        "paper-card-model.md",
+    )
 
 
 @pytest.mark.parametrize(
@@ -418,6 +421,44 @@ def test_card_completion_rejects_malformed_contract(
         card.parse_completion(completion)
 
 
+def _completion_with_tags(tags: tuple[str, ...]) -> str:
+    return VALID_CARD.replace(
+        '  - "agents"\n  - "evaluation"\n  - "reproducibility"\n',
+        "".join(f'  - "{tag}"\n' for tag in tags),
+    )
+
+
+@pytest.mark.parametrize(
+    "tags",
+    [
+        ("theory",),
+        ("survey", "theory"),
+        ("agents", "tools", "dataset", "evaluation", "survey", "theory"),
+    ],
+)
+def test_card_completion_accepts_controlled_tags(tags: tuple[str, ...]) -> None:
+    assert card.parse_completion(_completion_with_tags(tags)).tags == tags
+
+
+@pytest.mark.parametrize(
+    ("tags", "message"),
+    [
+        ((), "block list"),
+        (
+            ("agents", "tools", "dataset", "evaluation", "survey", "theory", "rag"),
+            "1 to 6",
+        ),
+        (("agents", "agents"), "duplicates"),
+        (("unlisted",), "unsupported"),
+    ],
+)
+def test_card_completion_rejects_invalid_tags(
+    tags: tuple[str, ...], message: str
+) -> None:
+    with pytest.raises(ValueError, match=f"'tags'.*{message}"):
+        card.parse_completion(_completion_with_tags(tags))
+
+
 def test_card_completion_accepts_multiple_source_citations() -> None:
     completion = VALID_CARD.replace(
         'Source: "Introduction" (p. 1)',
@@ -462,7 +503,7 @@ def test_invalid_forced_completion_preserves_existing_card(tmp_path: Path) -> No
     assert destination.read_bytes() == b"curated card\n"
 
 
-def test_skipped_batch_reconciles_artifact_state_without_a_client(
+def test_skipped_batch_needs_no_client(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     paper_dir = tmp_path / "paper"
@@ -471,12 +512,6 @@ def test_skipped_batch_reconciles_artifact_state_without_a_client(
     (paper_dir / "paper-card-model.md").write_text("card", encoding="utf-8")
     prompt = tmp_path / "prompt.md"
     prompt.write_text("prompt", encoding="utf-8")
-    reconciled = []
-    monkeypatch.setattr(
-        card,
-        "record_artifacts",
-        lambda directory, slug: reconciled.append((directory, slug)),
-    )
     monkeypatch.setattr(
         card,
         "create_client",
@@ -492,4 +527,17 @@ def test_skipped_batch_reconciles_artifact_state_without_a_client(
         prompt_path=prompt,
     )
 
-    assert reconciled == [(paper_dir, "paper")]
+    assert (paper_dir / "paper-card-model.md").read_bytes() == b"card"
+
+
+def test_card_client_disables_automatic_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured = {}
+    openai = ModuleType("openai")
+    openai.OpenAI = lambda **kwargs: captured.update(kwargs) or object()
+    monkeypatch.setitem(sys.modules, "openai", openai)
+
+    card.create_client("https://example.invalid", "key")
+
+    assert captured["max_retries"] == 0

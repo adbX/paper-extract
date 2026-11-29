@@ -41,9 +41,10 @@ it prints one).
 ## Output format
 
 Emit exactly one YAML frontmatter block followed by every body heading below, in order.
-Use YAML block lists for authors and tags. Choose three to six distinct lowercase tags,
+Use YAML block lists for authors and tags. Choose one to six distinct lowercase tags,
 using only `prompting`, `agents`, `rag`, `evaluation`, `benchmark`, `reproducibility`,
 `code-generation`, `fine-tuning`, `reasoning`, `tools`, `dataset`, `survey`, and `theory`.
+Choose only tags that describe the paper; one is enough if no others apply.
 Omit optional `doi`, `citation-key`, `zotero-key`, and `zotero-uri` properties when the
 input does not identify them. Do not emit nulls, empty properties, inline YAML lists,
 placeholders, or additional properties.
@@ -64,9 +65,7 @@ zotero-uri: "<zotero:// item URI>"
 paper: "./<paper-stem>.md"
 code: "<HTTP repository URL or none>"
 tags:
-  - "<tag 1>"
-  - "<tag 2>"
-  - "<tag 3>"
+  - "<tag>"
 ---
 
 # <title>
