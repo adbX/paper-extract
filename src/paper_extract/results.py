@@ -38,7 +38,11 @@ from pathlib import Path
 from rich.console import Console
 from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
 
-from .catalog import load_state, record_artifacts, state_path
+from .manifest import (
+    load_manifest,
+    manifest_path,
+    record_results_artifacts,
+)
 
 PAGE_RE = re.compile(r"^\{(\d+)\}-{4,}\s*$")
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
@@ -533,14 +537,14 @@ def harvest_one(
 
     results_dir = paper_dir / "results"
     backup = paper_dir / ".paper-extract-results-backup"
-    paper_state = state_path(paper_dir, slug)
+    paper_manifest = manifest_path(paper_dir, slug)
     if backup.exists():
         if results_dir.exists():
-            record_artifacts(paper_dir, slug)
             shutil.rmtree(backup)
         else:
             committed_empty = (
-                paper_state.is_file() and not load_state(paper_state).artifacts.results
+                paper_manifest.is_file()
+                and not load_manifest(paper_manifest).artifacts.results
             )
             if committed_empty:
                 shutil.rmtree(backup)
@@ -550,12 +554,13 @@ def harvest_one(
                     "restored interrupted results rebuild; rerun the operation"
                 )
     if results_dir.exists() and not force:
-        record_artifacts(paper_dir, slug)
         return Harvest(0, "skipped")
 
-    if allowed_images is None and paper_state.is_file():
-        state = load_state(paper_state)
-        allowed_images = tuple(paper_dir / image for image in state.artifacts.images)
+    if allowed_images is None and paper_manifest.is_file():
+        manifest = load_manifest(paper_manifest)
+        allowed_images = tuple(
+            paper_dir / image.path for image in manifest.artifacts.images
+        )
     items, orphans = collect_items(
         markdown_path.read_text(encoding="utf-8"),
         paper_dir,
@@ -591,7 +596,7 @@ def harvest_one(
                 backup.replace(results_dir)
             raise
         try:
-            record_artifacts(paper_dir, slug)
+            record_results_artifacts(paper_dir, slug)
         except BaseException:
             shutil.rmtree(results_dir)
             if backup.exists():

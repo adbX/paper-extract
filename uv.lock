@@ -1097,7 +1097,7 @@ wheels = [
 
 [[package]]
 name = "paper-extract"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "marker-pdf" },
@@ -1119,12 +1119,12 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "marker-pdf", specifier = ">=2.0,<3" },
+    { name = "marker-pdf", specifier = "==2.0.0" },
     { name = "openai", specifier = ">=1.0" },
     { name = "python-dotenv", specifier = ">=1.0" },
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "rich", specifier = ">=13" },
-    { name = "zotmd", marker = "extra == 'zotero'", editable = "../zotmd" },
+    { name = "zotmd", marker = "extra == 'zotero'", specifier = ">=0.6,<0.7" },
 ]
 provides-extras = ["zotero"]
 
@@ -2149,8 +2149,8 @@ wheels = [
 
 [[package]]
 name = "zotmd"
-version = "0.5.0"
-source = { editable = "../zotmd" }
+version = "0.6.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "alive-progress" },
     { name = "click" },
@@ -2161,25 +2161,7 @@ dependencies = [
     { name = "pyzotero" },
     { name = "tomli-w" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "alive-progress", specifier = ">=3.3.0" },
-    { name = "click", specifier = ">=8.5.0" },
-    { name = "httpx2", specifier = ">=2.12.0,<3" },
-    { name = "jinja2", specifier = ">=3.1.6" },
-    { name = "platformdirs", specifier = ">=4.11.7" },
-    { name = "pyyaml", specifier = ">=6.0.3" },
-    { name = "pyzotero", specifier = ">=1.15.1,<2" },
-    { name = "tomli-w", specifier = ">=1.2.0" },
+sdist = { url = "https://files.pythonhosted.org/packages/ae/d9/5593065a9c6e0c377d54d346ed8ce3eda6b2bfc5565136c660016d5633a5/zotmd-0.6.0.tar.gz", hash = "sha256:1380e3f34317b619fe2f2a1791938b6da18833c54a6a02eaaeeda62788fc063d", size = 182809, upload-time = "2026-11-29T21:21:16.829Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9e/bd/05ada2e664ed05686109bc6e537f888dbc6d6861f2a02871c77a259c5a40/zotmd-0.6.0-py3-none-any.whl", hash = "sha256:2ac0c21bf1d474bd1a3eb519673e22b3702b98307f564b53ac9936bdff145963", size = 69131, upload-time = "2026-11-29T21:21:15.841Z" },
 ]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "mypy", specifier = ">=2.3.1" },
-    { name = "pytest", specifier = ">=9.1.1" },
-    { name = "pytest-cov", specifier = ">=7.1.0" },
-    { name = "ruff", specifier = ">=0.16.5" },
-    { name = "rumdl", specifier = ">=0.2.63" },
-]
-docs = [{ name = "zensical", specifier = ">=0.0.58" }]

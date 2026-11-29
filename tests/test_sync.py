@@ -7,7 +7,8 @@ import pytest
 from rich.console import Console
 
 from paper_extract import sync
-from paper_extract.catalog import AttachmentState, Bibliography, load_state, state_path
+from paper_extract.catalog import AttachmentState, Bibliography
+from paper_extract.manifest import load_manifest, manifest_path
 from paper_extract.config import load_config
 from paper_extract.convert import ConversionArtifacts, ConversionOptions
 
@@ -128,10 +129,12 @@ def test_new_paper_is_published_with_frontmatter_and_state(
     assert markdown.read_bytes().startswith(
         b'---\ntitle: "Example Paper"\npaper-extract-stale: false\n---\n\n'
     )
-    state = load_state(state_path(destination, "example-paper"))
+    state = load_manifest(manifest_path(destination, "example-paper"))
     assert state == published.state
-    assert state.artifacts.images == ("figure.png",)
-    assert state.source.path == str(planned.source.path)
+    assert tuple(item.path for item in state.artifacts.images) == ("figure.png",)
+    assert str(planned.source.path) not in manifest_path(
+        destination, "example-paper"
+    ).read_text(encoding="utf-8")
     assert published.conversion.markdown.is_file()
     assert published.conversion.metadata.is_file()
     assert all(image.is_file() for image in published.conversion.images)
@@ -177,7 +180,7 @@ def test_pending_zotero_source_needs_no_dummy_path_or_fingerprint(
 ) -> None:
     source = sync.PaperSource(
         kind="zotero",
-        identity="zotero:server:user:0:ABCD1234",
+        identity="zotero:user:0:ABCD1234",
         path=None,
         slug_hint="paper2026",
         bibliography=Bibliography(
@@ -199,6 +202,12 @@ def test_pending_zotero_source_needs_no_dummy_path_or_fingerprint(
         ),
         primary_attachment_key=None,
         attachment_resolution="local-file-unavailable",
+        server_id="server",
+        library_type="user",
+        library_id=0,
+        item_key="ABCD1234",
+        item_version=7,
+        item_type="journalArticle",
     )
     planned = sync.PlannedPaper(
         source=source,
@@ -209,10 +218,9 @@ def test_pending_zotero_source_needs_no_dummy_path_or_fingerprint(
 
     pending = sync.publish_pending_paper(planned, reason="local file unavailable")
 
-    loaded = load_state(state_path(planned.destination, planned.slug))
+    loaded = load_manifest(manifest_path(planned.destination, planned.slug))
     assert loaded == pending
-    assert loaded.converted_fingerprint is None
-    assert loaded.current_fingerprint is None
+    assert loaded.document is None
     assert loaded.artifacts.markdown is None
     assert loaded.status.unresolved is True
 
@@ -269,9 +277,11 @@ def test_standalone_card_and_results_refresh_artifact_state(
     )
     results.harvest_one(planned.destination, planned.slug, force=True)
 
-    state = load_state(state_path(planned.destination, planned.slug))
-    assert state.artifacts.cards == ("example-paper-card-model.md",)
-    assert "results/INDEX.md" in state.artifacts.results
+    state = load_manifest(manifest_path(planned.destination, planned.slug))
+    assert tuple(card.artifact.path for card in state.artifacts.cards) == (
+        "example-paper-card-model.md",
+    )
+    assert "results/INDEX.md" in tuple(item.path for item in state.artifacts.results)
 
 
 @pytest.mark.parametrize("failure", ["conversion", "card", "results"])
@@ -363,8 +373,12 @@ def test_successful_refresh_builds_every_requested_phase_before_swap(
     assert not old.exists()
     assert (planned.destination / "example-paper-card-model.md").is_file()
     assert (planned.destination / "results" / "table-01.md").is_file()
-    assert refreshed.state.artifacts.cards == ("example-paper-card-model.md",)
-    assert "results/INDEX.md" in refreshed.state.artifacts.results
+    assert tuple(card.artifact.path for card in refreshed.state.artifacts.cards) == (
+        "example-paper-card-model.md",
+    )
+    assert "results/INDEX.md" in tuple(
+        item.path for item in refreshed.state.artifacts.results
+    )
     assert refreshed.state.status.stale is False
     assert "rebuilds conversion, card, curated results" in output.getvalue()
 
@@ -433,7 +447,7 @@ def test_refresh_restores_an_interrupted_backup_before_retry(
     assert not backup.exists()
 
 
-def test_skipped_batch_card_reconciles_persisted_artifact_state(
+def test_skipped_unrecorded_card_does_not_change_manifest_authority(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from paper_extract import card
@@ -460,8 +474,8 @@ def test_skipped_batch_card_reconciles_persisted_artifact_state(
         prompt_path=prompt,
     )
 
-    state = load_state(state_path(planned.destination, planned.slug))
-    assert state.artifacts.cards == ("example-paper-card-model.md",)
+    state = load_manifest(manifest_path(planned.destination, planned.slug))
+    assert state.artifacts.cards == ()
 
 
 def configured_workspace(tmp_path: Path, *, zotero: bool = False):
@@ -469,8 +483,7 @@ def configured_workspace(tmp_path: Path, *, zotero: bool = False):
     pdfs.mkdir(parents=True)
     config_path = tmp_path / "paper-extract.toml"
     config_path.write_text(
-        "[convert]\nuse_llm = false\n"
-        + ('\n[zotero]\ntag = "paper-extract"\n' if zotero else ""),
+        "[convert]\nuse_llm = false\n" + ("\n[zotero]\n" if zotero else ""),
         encoding="utf-8",
     )
     return load_config(str(config_path)), pdfs
@@ -537,22 +550,36 @@ def test_sync_missing_card_credentials_fail_before_conversion(
 def test_sync_runs_local_pipeline_and_reuses_complete_output(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     config, pdfs = configured_workspace(tmp_path)
     (pdfs / "Paper.pdf").write_bytes(b"pdf")
-    monkeypatch.setattr(sync, "convert_one", fake_conversion)
+    monkeypatch.setattr("paper_extract.worker.convert_one", fake_conversion)
     monkeypatch.setattr(
         "paper_extract.convert.create_converter", lambda *_args: object()
     )
+    client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=lambda **_kwargs: SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(message=SimpleNamespace(content=VALID_CARD))
+                    ]
+                )
+            )
+        )
+    )
+    monkeypatch.setattr("paper_extract.card.create_client", lambda *_args: client)
 
     sync.run(
         config,
         dry_run=False,
         refresh_changed=False,
-        generate_cards=False,
+        generate_cards=True,
         harvest_results=True,
-        api_key=None,
+        api_key="key",
         card_base_url="https://example.invalid",
+        yes=True,
     )
 
     paper_dir = tmp_path / "papers" / "md" / "paper"
@@ -568,11 +595,252 @@ def test_sync_runs_local_pipeline_and_reuses_complete_output(
         config,
         dry_run=False,
         refresh_changed=False,
-        generate_cards=False,
+        generate_cards=True,
+        harvest_results=True,
+        api_key="key",
+        card_base_url="https://example.invalid",
+        yes=True,
+    )
+    assert config.source is not None
+    config.source.write_text(
+        '[convert]\nuse_llm = false\n\n[card]\nmodel = "provider/new"\n',
+        encoding="utf-8",
+    )
+    sync.run(
+        load_config(str(config.source)),
+        dry_run=True,
+        refresh_changed=False,
+        generate_cards=True,
         harvest_results=True,
         api_key=None,
         card_base_url="https://example.invalid",
     )
+    assert "paid-cards=0" in capsys.readouterr().out
+
+
+def test_source_id_scope_preserves_unselected_complete_paper(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config, pdfs = configured_workspace(tmp_path)
+    first = pdfs / "First.pdf"
+    second = pdfs / "Second.pdf"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    monkeypatch.setattr("paper_extract.worker.convert_one", fake_conversion)
+    monkeypatch.setattr(
+        "paper_extract.convert.create_converter", lambda *_args: object()
+    )
+    client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=lambda **_kwargs: SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(message=SimpleNamespace(content=VALID_CARD))
+                    ]
+                )
+            )
+        )
+    )
+    monkeypatch.setattr("paper_extract.card.create_client", lambda *_args: client)
+    options = {
+        "dry_run": False,
+        "refresh_changed": False,
+        "generate_cards": True,
+        "harvest_results": True,
+        "api_key": "key",
+        "card_base_url": "https://example.invalid",
+        "yes": True,
+    }
+    sync.run(config, **options)
+    capsys.readouterr()
+
+    source_id = sync.manual_identity(first, workspace=tmp_path)
+    sync.run(config, source_ids=(source_id,), **options)
+
+    output = capsys.readouterr().out
+    unselected = load_manifest(
+        manifest_path(tmp_path / "papers" / "md" / "second", "second")
+    )
+    assert f"Scope: source-id={source_id}" in output
+    assert unselected.status.active is True
+    assert unselected.status.source_available is True
+
+
+def test_source_id_scope_rejects_an_unknown_identity_before_writing(
+    tmp_path: Path,
+) -> None:
+    config, _pdfs = configured_workspace(tmp_path)
+
+    with pytest.raises(
+        SystemExit, match="requested source identity was not discovered"
+    ):
+        sync.run(
+            config,
+            dry_run=True,
+            refresh_changed=False,
+            generate_cards=False,
+            harvest_results=False,
+            api_key=None,
+            card_base_url="https://example.invalid",
+            source_ids=("manual:papers/pdfs/missing.pdf",),
+        )
+
+    assert not (tmp_path / "papers" / "md").exists()
+
+
+def test_sync_requires_explicit_batch_approval_before_processing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, pdfs = configured_workspace(tmp_path)
+    (pdfs / "Paper.pdf").write_bytes(b"pdf")
+    monkeypatch.setattr(sync.sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    monkeypatch.setattr(
+        "paper_extract.convert.create_converter",
+        lambda *_args: pytest.fail("Marker loaded before approval"),
+    )
+
+    with pytest.raises(SystemExit, match="requires approval"):
+        sync.run(
+            config,
+            dry_run=False,
+            refresh_changed=False,
+            generate_cards=False,
+            harvest_results=False,
+            api_key=None,
+            card_base_url="https://example.invalid",
+        )
+
+    assert not (tmp_path / "papers" / "md").exists()
+
+
+def test_skipped_card_retains_hidden_conversion_then_resumes_without_reconversion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, pdfs = configured_workspace(tmp_path)
+    (pdfs / "Paper.pdf").write_bytes(b"pdf")
+    conversions = 0
+
+    def convert_once(
+        converter: object, source: Path, destination: Path, slug: str
+    ) -> ConversionArtifacts:
+        nonlocal conversions
+        conversions += 1
+        return fake_conversion(converter, source, destination, slug)
+
+    monkeypatch.setattr("paper_extract.worker.convert_one", convert_once)
+    monkeypatch.setattr(
+        "paper_extract.convert.create_converter", lambda *_args: object()
+    )
+    sync.run(
+        config,
+        dry_run=False,
+        refresh_changed=False,
+        generate_cards=False,
+        harvest_results=True,
+        api_key=None,
+        card_base_url="https://example.invalid",
+        yes=True,
+    )
+
+    out_dir = tmp_path / "papers" / "md"
+    checkpoint_root = out_dir / ".paper-extract-work"
+    assert not (out_dir / "paper").exists()
+    assert (next(checkpoint_root.iterdir()) / "bundle" / "paper.md").is_file()
+
+    client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=lambda **_kwargs: SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(message=SimpleNamespace(content=VALID_CARD))
+                    ]
+                )
+            )
+        )
+    )
+    monkeypatch.setattr("paper_extract.card.create_client", lambda *_args: client)
+    monkeypatch.setattr(
+        "paper_extract.convert.create_converter",
+        lambda *_args: pytest.fail("saved conversion was not reused"),
+    )
+    sync.run(
+        config,
+        dry_run=False,
+        refresh_changed=False,
+        generate_cards=True,
+        harvest_results=True,
+        api_key="key",
+        card_base_url="https://example.invalid",
+        yes=True,
+    )
+
+    assert conversions == 1
+    assert (out_dir / "paper" / "paper.md").is_file()
+    assert not tuple(checkpoint_root.iterdir())
+
+
+def test_invalid_card_response_is_retained_and_retry_is_reapproved(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config, pdfs = configured_workspace(tmp_path)
+    (pdfs / "Paper.pdf").write_bytes(b"pdf")
+    conversions = requests = 0
+
+    def convert_once(
+        converter: object, source: Path, destination: Path, slug: str
+    ) -> ConversionArtifacts:
+        nonlocal conversions
+        conversions += 1
+        return fake_conversion(converter, source, destination, slug)
+
+    class Completions:
+        def create(self, **_kwargs: object) -> object:
+            nonlocal requests
+            requests += 1
+            content = "invalid" if requests == 1 else VALID_CARD
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=content))]
+            )
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+    monkeypatch.setattr("paper_extract.worker.convert_one", convert_once)
+    monkeypatch.setattr(
+        "paper_extract.convert.create_converter", lambda *_args: object()
+    )
+    monkeypatch.setattr("paper_extract.card.create_client", lambda *_args: client)
+    options = {
+        "refresh_changed": False,
+        "generate_cards": True,
+        "harvest_results": True,
+        "api_key": "key",
+        "card_base_url": "https://example.invalid",
+    }
+
+    sync.run(config, dry_run=False, yes=True, **options)
+    capsys.readouterr()
+
+    out_dir = tmp_path / "papers" / "md"
+    checkpoint_root = out_dir / ".paper-extract-work"
+    checkpoint = next(checkpoint_root.iterdir())
+    responses = checkpoint / "responses"
+    assert not (out_dir / "paper").exists()
+    assert len(tuple(responses.glob("card-response-*.json"))) == 1
+    assert len(tuple(responses.glob("card-response-*.error.txt"))) == 1
+
+    sync.run(config, dry_run=True, **options)
+    assert "card=retry" in capsys.readouterr().out
+    assert requests == 1
+
+    sync.run(config, dry_run=False, yes=True, **options)
+
+    assert conversions == 1
+    assert requests == 2
+    assert (out_dir / "paper" / "paper-card-gemini-2.5-flash.md").is_file()
+    assert not tuple(checkpoint_root.iterdir())
 
 
 def test_sync_converges_when_paper_has_no_harvestable_results(
@@ -592,7 +860,7 @@ def test_sync_converges_when_paper_has_no_harvestable_results(
         metadata.write_text('{"page_stats": []}\n', encoding="utf-8")
         return ConversionArtifacts(markdown, metadata, (), 1, 0)
 
-    monkeypatch.setattr(sync, "convert_one", convert_without_results)
+    monkeypatch.setattr("paper_extract.worker.convert_one", convert_without_results)
     monkeypatch.setattr(
         "paper_extract.convert.create_converter", lambda *_args: object()
     )
@@ -602,11 +870,13 @@ def test_sync_converges_when_paper_has_no_harvestable_results(
         "harvest_results": True,
         "api_key": None,
         "card_base_url": "https://example.invalid",
+        "yes": True,
     }
 
     sync.run(config, dry_run=False, **options)
     capsys.readouterr()
-    index = tmp_path / "papers" / "md" / "paper" / "results" / "INDEX.md"
+    checkpoint = next((tmp_path / "papers" / "md" / ".paper-extract-work").iterdir())
+    index = checkpoint / "bundle" / "results" / "INDEX.md"
     assert "0 items harvested" in index.read_text(encoding="utf-8")
 
     sync.run(config, dry_run=True, **options)
@@ -622,17 +892,30 @@ def test_sync_marks_changed_and_removed_sources_without_deleting_output(
     config, pdfs = configured_workspace(tmp_path)
     pdf = pdfs / "Paper.pdf"
     pdf.write_bytes(b"first")
-    monkeypatch.setattr(sync, "convert_one", fake_conversion)
+    monkeypatch.setattr("paper_extract.worker.convert_one", fake_conversion)
     monkeypatch.setattr(
         "paper_extract.convert.create_converter", lambda *_args: object()
     )
+    client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=lambda **_kwargs: SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(message=SimpleNamespace(content=VALID_CARD))
+                    ]
+                )
+            )
+        )
+    )
+    monkeypatch.setattr("paper_extract.card.create_client", lambda *_args: client)
     options = {
         "dry_run": False,
         "refresh_changed": False,
-        "generate_cards": False,
-        "harvest_results": False,
-        "api_key": None,
+        "generate_cards": True,
+        "harvest_results": True,
+        "api_key": "key",
         "card_base_url": "https://example.invalid",
+        "yes": True,
     }
     sync.run(config, **options)
     capsys.readouterr()
@@ -641,7 +924,7 @@ def test_sync_marks_changed_and_removed_sources_without_deleting_output(
     pdf.write_bytes(b"revised")
     sync.run(config, **options)
     changed_output = capsys.readouterr().out
-    changed = load_state(state_path(paper_dir, "paper"))
+    changed = load_manifest(manifest_path(paper_dir, "paper"))
     assert "stale=1" in changed_output
     assert changed.status.stale is True
     assert paper_dir.is_dir()
@@ -649,7 +932,7 @@ def test_sync_marks_changed_and_removed_sources_without_deleting_output(
     pdf.unlink()
     sync.run(config, **options)
     removed_output = capsys.readouterr().out
-    removed = load_state(state_path(paper_dir, "paper"))
+    removed = load_manifest(manifest_path(paper_dir, "paper"))
     assert "inactive=1" in removed_output
     assert removed.status.active is False
     assert paper_dir.is_dir()
@@ -666,7 +949,7 @@ def test_sync_prefers_zotero_identity_for_duplicate_manual_pdf(
     manual = sync.manual_source(pdf, workspace=tmp_path)
     zotero = sync.PaperSource(
         kind="zotero",
-        identity="zotero:server:user:0:ABCD1234",
+        identity="zotero:user:0:ABCD1234",
         path=manual.path,
         slug_hint="paper2026",
         bibliography=Bibliography(
@@ -678,8 +961,14 @@ def test_sync_prefers_zotero_identity_for_duplicate_manual_pdf(
         attachments=manual.attachments,
         primary_attachment_key="WXYZ5678",
         attachment_resolution=None,
+        server_id="server",
+        library_type="user",
+        library_id=0,
+        item_key="ABCD1234",
+        item_version=7,
+        item_type="journalArticle",
     )
-    monkeypatch.setattr(sync, "scan_zotero_sources", lambda _tag: (zotero,))
+    monkeypatch.setattr(sync, "scan_zotero_sources", lambda _path: (zotero,))
 
     sync.run(
         config,

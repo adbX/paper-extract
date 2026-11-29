@@ -1,18 +1,33 @@
+# Manual PDFs and local execution need no extra, SSH worker, or config file.
+# If you use this file, relative paths start in its directory.
 [paths]
 pdfs = "papers/pdfs"
 out = "papers/md"
 catalog = "paper-library.jsonl"
 
-[zotero]
-tag = "paper-extract"
+[execution]
+mode = "local"
 
-[convert]
-mode = "fast"
-force_ocr = false
-ocr_inline_math = true
-highres_dpi = 192
-use_llm = true
-redo_inline_math = false
+# Coordinator: switch mode to "remote" and uncomment the next three lines.
+# [execution.remote]
+# ssh_host = "worker.example.org"  # replace with your SSH destination
+# workspace = "/srv/paper-extract"
+# Optional overrides for commands outside the noninteractive SSH PATH:
+# executable = "/home/worker/.local/bin/paper-extract"
+# rsync_path = "/usr/local/bin/rsync"
+# On the worker, start exactly one runner using its own config:
+# paper-extract --config /srv/paper-extract/worker.toml worker run --workspace /srv/paper-extract
+# Paid stages read OPENROUTER_API_KEY from that process or the config's sibling .env.
 
-[card]
-context = "research-focus.md"
+# Optional: install the zotero extra, enable Zotero's local API, then uncomment.
+# Only already-local managed PDFs are eligible; no attachments are downloaded.
+# [zotero]
+# attachment_selections = "attachment-selections.toml"
+
+# Optional: disable paid conversion cleanup even when a key is present.
+# [convert]
+# use_llm = false
+
+# Optional: supply your own UTF-8 context for card generation.
+# [card]
+# context = "research-focus.md"

@@ -1,5 +1,6 @@
 import builtins
 import json
+import os
 import sys
 from types import SimpleNamespace
 from pathlib import Path
@@ -7,7 +8,7 @@ from pathlib import Path
 import pytest
 
 import paper_extract
-from paper_extract import convert, results
+from paper_extract import convert, coordinator, remote_worker, results
 
 
 def _write_portable_catalog(tmp_path: Path) -> tuple[Path, Path, Path]:
@@ -37,9 +38,7 @@ def _write_portable_catalog(tmp_path: Path) -> tuple[Path, Path, Path]:
             "cards": ["papers/md/portable-paper/portable-paper-card-model.md"],
             "directory": "papers/md/portable-paper",
             "markdown": "papers/md/portable-paper/portable-paper.md",
-            "preferred_card": (
-                "papers/md/portable-paper/portable-paper-card-model.md"
-            ),
+            "preferred_card": ("papers/md/portable-paper/portable-paper-card-model.md"),
             "results": [
                 "papers/md/portable-paper/results/INDEX.md",
                 "papers/md/portable-paper/results/figure-1.png",
@@ -331,8 +330,10 @@ def test_catalog_readers_preserve_portable_snapshot_from_unrelated_directory(
     assert record["bibliography"]["zotero_key"] == "ABCD1234"
     artifacts = record["artifacts"]
     assert artifacts["directory"] == str(paper_dir)
-    assert Path(artifacts["markdown"]).read_text(encoding="utf-8").endswith(
-        "![](portable-paper_page_1.png)\n"
+    assert (
+        Path(artifacts["markdown"])
+        .read_text(encoding="utf-8")
+        .endswith("![](portable-paper_page_1.png)\n")
     )
     assert (paper_dir / "portable-paper_page_1.png").is_file()
     assert Path(artifacts["preferred_card"]).is_file()
@@ -345,30 +346,48 @@ def test_catalog_readers_preserve_portable_snapshot_from_unrelated_directory(
     assert jsonl_record["bibliography"]["citation_key"] == "authorPortable2026"
     assert catalog.read_bytes() == before
 
-    paper_extract.main(["--config", str(config), "list", "--format", "tsv"])
-    assert capsys.readouterr().out.split("\t", 1)[0] == str(paper_dir)
+    monkeypatch.setenv("PAPER_EXTRACT_CONFIG", str(config))
+    paper_extract.main(["list", "--format", "tsv"])
+    assert capsys.readouterr().out.splitlines() == [
+        "\t".join(
+            (
+                str(paper_dir),
+                str(paper_dir / "portable-paper-card-model.md"),
+                "Portable Paper",
+                "Ada Author",
+                "2026",
+                "Portable Journal",
+                "10.1000/portable",
+                "authorPortable2026",
+                "ready",
+            )
+        )
+    ]
     assert catalog.read_bytes() == before
     assert not list(paper_dir.glob("*_paper.json"))
 
 
 @pytest.mark.parametrize("command", [("search", "paper"), ("list",)])
-@pytest.mark.parametrize("contents", [None, b"{not json}\n"], ids=["missing", "malformed"])
+@pytest.mark.parametrize(
+    "contents", [None, b"{not json}\n"], ids=["missing", "malformed"]
+)
 def test_catalog_readers_require_valid_existing_catalog(
     tmp_path: Path, command: tuple[str, ...], contents: bytes | None
 ) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     config = workspace / "paper-extract.toml"
-    config.write_text('''[paths]
+    config.write_text(
+        """[paths]
 catalog = "paper-library.jsonl"
-''', encoding="utf-8")
+""",
+        encoding="utf-8",
+    )
     catalog = workspace / "paper-library.jsonl"
     if contents is not None:
         catalog.write_bytes(contents)
 
-    with pytest.raises(
-        SystemExit, match=r"paper-extract index.*paper-extract sync"
-    ):
+    with pytest.raises(SystemExit, match=r"paper-extract index.*paper-extract sync"):
         paper_extract.main(["--config", str(config), *command])
 
     if contents is None:
@@ -409,7 +428,7 @@ def test_zotero_sync_without_extra_prints_exact_install_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = tmp_path / "paper-extract.toml"
-    config.write_text("[zotero]\ntag = 'paper-extract'\n", encoding="utf-8")
+    config.write_text("[zotero]\n", encoding="utf-8")
     original_import = builtins.__import__
 
     def hide_zotmd(name: str, *args: object, **kwargs: object):
@@ -430,13 +449,13 @@ def test_zotero_sync_without_extra_prints_exact_install_command(
         paper_extract.main(["--config", str(config), "sync", "--dry-run"])
 
 
-def test_zotero_sync_calls_public_provider_with_configured_tag(
+def test_zotero_sync_calls_all_library_provider_without_filters(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     config = tmp_path / "paper-extract.toml"
-    config.write_text("[zotero]\ntag = 'reading-list'\n", encoding="utf-8")
+    config.write_text("[zotero]\n", encoding="utf-8")
     calls = []
     monkeypatch.setitem(
         sys.modules,
@@ -446,5 +465,221 @@ def test_zotero_sync_calls_public_provider_with_configured_tag(
 
     paper_extract.main(["--config", str(config), "sync", "--dry-run"])
 
-    assert calls == [{"tag": "reading-list"}]
+    assert calls == [{}]
     assert "convert=0" in capsys.readouterr().out
+
+
+def test_remote_dry_run_plans_without_writes_or_local_execution(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = tmp_path / "paper-extract.toml"
+    config.write_text(
+        """
+[paths]
+pdfs = "pdfs"
+out = "out"
+catalog = "catalog.jsonl"
+
+[convert]
+use_llm = false
+
+[execution]
+mode = "remote"
+
+[execution.remote]
+ssh_host = "paper-worker"
+workspace = "/srv/paper-extract"
+""",
+        encoding="utf-8",
+    )
+    pdfs = tmp_path / "pdfs"
+    pdfs.mkdir()
+    (pdfs / "paper.pdf").write_bytes(b"pdf")
+
+    paper_extract.main(
+        [
+            "--config",
+            str(config),
+            "sync",
+            "--dry-run",
+            "--no-card",
+            "--no-results",
+        ]
+    )
+
+    output = capsys.readouterr().out
+    assert "convert=1" in output
+    assert "job=" in output
+    assert not (tmp_path / "out").exists()
+    assert not (tmp_path / "catalog.jsonl").exists()
+
+
+def test_explicit_local_override_ignores_configured_remote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "paper-extract.toml"
+    config.write_text(
+        """
+[paths]
+pdfs = "pdfs"
+out = "out"
+catalog = "catalog.jsonl"
+
+[convert]
+use_llm = false
+
+[execution]
+mode = "remote"
+
+[execution.remote]
+ssh_host = "paper-worker"
+workspace = "/srv/paper-extract"
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "pdfs").mkdir()
+    monkeypatch.setattr(
+        coordinator,
+        "SSHRemote",
+        lambda *_args: pytest.fail("local override constructed a remote transport"),
+    )
+
+    paper_extract.main(
+        [
+            "--config",
+            str(config),
+            "sync",
+            "--execution",
+            "local",
+            "--dry-run",
+            "--no-card",
+            "--no-results",
+        ]
+    )
+
+
+def test_status_and_fetch_only_do_not_discover_zotero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = tmp_path / "paper-extract.toml"
+    config.write_text(
+        """
+[paths]
+out = "out"
+catalog = "catalog.jsonl"
+
+[execution]
+mode = "remote"
+
+[execution.remote]
+ssh_host = "paper-worker"
+workspace = "/srv/paper-extract"
+
+[zotero]
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "zotmd",
+        SimpleNamespace(iter_papers=lambda: pytest.fail("unexpected Zotero discovery")),
+    )
+
+    batch_id = "batch-" + "a" * 24
+    batch = {
+        "batch_id": batch_id,
+        "jobs": [{"job_id": "job-" + "b" * 24, "state": "queued"}],
+        "counts": {"queued": 1},
+        "delivered_count": 0,
+    }
+    inspected = []
+
+    def inspect(requested: str) -> dict[str, object]:
+        inspected.append(requested)
+        return {"batches": [batch], "schema_version": 2}
+
+    monkeypatch.setattr(
+        coordinator, "SSHRemote", lambda *_args: SimpleNamespace(inspect=inspect)
+    )
+    paper_extract.main(
+        ["--config", str(config), "status", "--batch", batch_id, "--json"]
+    )
+    assert json.loads(capsys.readouterr().out) == batch
+    assert inspected == [batch_id]
+    assert not (tmp_path / "out").exists()
+    assert not (tmp_path / "catalog.jsonl").exists()
+
+    paper_extract.main(["--config", str(config), "sync", "--fetch-only"])
+
+    assert capsys.readouterr().out.strip() == "No ready remote bundles."
+    assert not (tmp_path / "out").exists()
+
+
+def test_worker_command_ignores_inherited_coordinator_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    invalid = tmp_path / "coordinator.toml"
+    invalid.write_text("[zotero]\ntag = 'legacy'\n", encoding="utf-8")
+    monkeypatch.setenv("PAPER_EXTRACT_CONFIG", str(invalid))
+    monkeypatch.setattr(
+        remote_worker,
+        "inspect_workspace",
+        lambda _workspace, _batch: {"batches": [], "schema_version": 2},
+    )
+
+    paper_extract.main(
+        [
+            "worker",
+            "inspect",
+            "--workspace",
+            str(tmp_path / "worker"),
+            "--json",
+        ]
+    )
+
+    assert json.loads(capsys.readouterr().out) == {
+        "batches": [],
+        "schema_version": 2,
+    }
+
+
+def test_worker_run_uses_explicit_profile_for_its_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile_dir = tmp_path / "profiles"
+    profile_dir.mkdir()
+    profile = profile_dir / "worker.toml"
+    profile.write_text("", encoding="utf-8")
+    (profile_dir / ".env").write_text(
+        "OPENROUTER_API_KEY=example-worker-key\n", encoding="utf-8"
+    )
+    workspace = tmp_path / "queue"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    monkeypatch.setenv(
+        "PAPER_EXTRACT_CONFIG", str(tmp_path / "absent-coordinator.toml")
+    )
+    calls = []
+
+    def run_worker(
+        path: Path, *, api_key: str, stop_when_idle: bool, **_kwargs: object
+    ) -> remote_worker.RunSummary:
+        calls.append((path, api_key, stop_when_idle))
+        return remote_worker.RunSummary(0, 0, 0, 0, 0)
+
+    monkeypatch.setattr(remote_worker, "run_worker", run_worker)
+    paper_extract.main(
+        [
+            "--config",
+            str(profile),
+            "worker",
+            "run",
+            "--workspace",
+            str(workspace),
+            "--once",
+        ]
+    )
+
+    assert calls == [(workspace, "example-worker-key", True)]

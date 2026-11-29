@@ -62,16 +62,18 @@ def test_inline_math_setting_reaches_marker_only_when_explicit(
         force_ocr=False,
         ocr_inline_math=ocr_inline_math,
         highres_dpi=None,
-        use_llm=False,
+        use_llm=True,
         redo_inline_math=False,
         model="provider/model",
-        api_key=None,
+        api_key="key",
     )
 
     if ocr_inline_math is None:
         assert "ocr_inline_math" not in captured
     else:
         assert captured["ocr_inline_math"] is ocr_inline_math
+    assert captured["max_retries"] == 0
+    assert captured["openrouter_model"] == "provider/model"
 
 
 def test_all_skipped_batch_does_not_load_marker_models(

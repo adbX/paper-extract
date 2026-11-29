@@ -1,28 +1,28 @@
 """Generate one structured digest for each converted paper."""
 
 from __future__ import annotations
-
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import Any
 from urllib.parse import urlparse
-
 import yaml
 from rich.console import Console
 from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
 
-from .catalog import (
-    Bibliography,
-    PaperState,
-    atomic_write,
-    load_state,
-    record_artifacts,
-    state_path,
+from .catalog import Bibliography, atomic_write
+from .manifest import (
+    PaperManifest,
+    load_manifest,
+    manifest_path,
+    record_card_artifact,
 )
 
 PROMPT_PATH = Path(__file__).with_name("prompts") / "card.md"
 CARD_MAX_TOKENS = 8192
+CARD_MAX_RETRIES = 0
 CONTEXT_SENTINEL = "<!-- PAPER_EXTRACT_RESEARCH_CONTEXT -->"
 NO_CONTEXT = 'No research context was provided. In "Reusable for My Research", write `Not applicable`.'
 
@@ -264,8 +264,8 @@ def parse_completion(content: str) -> CardCompletion:
             raise ValueError("card frontmatter 'code' must be an HTTP URL or 'none'")
 
     tags_value = metadata.get("tags")
-    if not isinstance(tags_value, list) or not 3 <= len(tags_value) <= 6:
-        raise ValueError("card frontmatter 'tags' must contain 3 to 6 values")
+    if not isinstance(tags_value, list) or not 1 <= len(tags_value) <= 6:
+        raise ValueError("card frontmatter 'tags' must contain 1 to 6 values")
     if not all(
         isinstance(tag, str)
         and TAG_RE.fullmatch(tag) is not None
@@ -302,19 +302,20 @@ def parse_completion(content: str) -> CardCompletion:
 
 def _card_source(
     paper_dir: Path, slug: str
-) -> tuple[PaperState | None, Path, PurePosixPath]:
-    persisted = state_path(paper_dir, slug)
+) -> tuple[PaperManifest | None, Path, PurePosixPath]:
+    persisted = manifest_path(paper_dir, slug)
     if persisted.exists():
-        state = load_state(persisted)
-        if state.slug != slug:
-            raise ValueError("paper state slug does not match its directory")
-        if not state.status.converted or state.artifacts.markdown is None:
-            raise ValueError("paper state has no completed Markdown artifact")
-        relative = PurePosixPath(state.artifacts.markdown)
+        manifest = load_manifest(persisted)
+        if manifest.slug != slug:
+            raise ValueError("paper manifest slug does not match its directory")
+        markdown_artifact = manifest.artifacts.markdown
+        if not manifest.status.converted or markdown_artifact is None:
+            raise ValueError("paper manifest has no completed Markdown artifact")
+        relative = PurePosixPath(markdown_artifact.path)
         markdown = paper_dir.joinpath(*relative.parts)
         if not markdown.is_file():
             raise FileNotFoundError(f"paper Markdown does not exist: {relative}")
-        return state, markdown, relative
+        return manifest, markdown, relative
 
     relative = PurePosixPath(f"{slug}.md")
     markdown = paper_dir / relative
@@ -324,7 +325,7 @@ def _card_source(
 
 
 def _card_bibliography(
-    completion: CardCompletion, state: PaperState | None
+    completion: CardCompletion, state: PaperManifest | None
 ) -> Bibliography:
     canonical = state.bibliography if state is not None else Bibliography()
     if state is not None and state.source.kind == "zotero":
@@ -352,7 +353,7 @@ def _quoted(value: str) -> str:
 def render_card(
     completion: CardCompletion,
     *,
-    state: PaperState | None,
+    state: PaperManifest | None,
     markdown: PurePosixPath,
 ) -> bytes:
     """Render canonical card bytes from validated analysis and source-owned metadata."""
@@ -434,15 +435,155 @@ def load_prompt(
     return prompt.replace(CONTEXT_SENTINEL, context)
 
 
-def create_client(base_url: str, api_key: str) -> object:
+def create_client(
+    base_url: str, api_key: str, max_retries: int = CARD_MAX_RETRIES
+) -> object:
     """Construct one reusable OpenAI-compatible client."""
     from openai import OpenAI
 
-    return OpenAI(base_url=base_url, api_key=api_key)
+    return OpenAI(base_url=base_url, api_key=api_key, max_retries=max_retries)
 
 
 def card_path(paper_dir: Path, slug: str, model: str) -> Path:
     return paper_dir / f"{slug}-card-{model_slug(model)}.md"
+
+
+def request_completion(
+    client: object,
+    *,
+    model: str,
+    prompt: str,
+    markdown: str,
+    request_settings: tuple[tuple[str, str | int | bool | None], ...] = (
+        ("max_tokens", CARD_MAX_TOKENS),
+    ),
+) -> object:
+    """Issue one card request using the exact approved settings."""
+    create = getattr(getattr(getattr(client, "chat"), "completions"), "create")
+    return create(
+        model=model,
+        messages=[
+            {"role": "system", "content": prompt},
+            {"role": "user", "content": markdown},
+        ],
+        **dict(request_settings),
+    )
+
+
+def _json_value(value: object) -> object:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, Mapping):
+        return {str(key): _json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_value(item) for item in value]
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        return _json_value(model_dump(mode="json"))
+    try:
+        attributes = vars(value)
+    except TypeError as exc:
+        raise TypeError("card response is not JSON serializable") from exc
+    return {
+        key: _json_value(item)
+        for key, item in attributes.items()
+        if not key.startswith("_")
+    }
+
+
+def response_bytes(response: object) -> bytes:
+    """Serialize the complete received provider response for durable recovery."""
+    return (
+        json.dumps(
+            _json_value(response),
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        ).encode()
+        + b"\n"
+    )
+
+
+def completion_content(response: object) -> str:
+    """Return the text from one OpenAI-compatible response object."""
+    try:
+        choices = (
+            response["choices"]  # type: ignore[index]
+            if isinstance(response, Mapping)
+            else getattr(response, "choices")
+        )
+        message = (
+            choices[0]["message"]
+            if isinstance(choices[0], Mapping)
+            else getattr(choices[0], "message")
+        )
+        content = (
+            message["content"]
+            if isinstance(message, Mapping)
+            else getattr(message, "content")
+        )
+    except (AttributeError, KeyError, IndexError, TypeError) as exc:
+        raise ValueError("card response has no completion content") from exc
+    if not isinstance(content, str) or not content:
+        raise ValueError("empty completion")
+    return content
+
+
+def response_content(path: Path) -> str:
+    """Read completion content back from a durably saved provider response."""
+    try:
+        payload: Any = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("saved card response is not valid JSON") from exc
+    return completion_content(payload)
+
+
+def publish_completion(
+    content: str,
+    *,
+    paper_dir: Path,
+    slug: str,
+    model: str,
+    prompt: str,
+    request_settings: tuple[tuple[str, str | int | bool | None], ...],
+    force: bool = False,
+    generation_input: str | None = None,
+) -> Path:
+    """Validate and atomically publish one received card completion."""
+    destination = card_path(paper_dir, slug, model)
+    if destination.exists() and not force:
+        return destination
+
+    state, markdown_path, markdown_relative = _card_source(paper_dir, slug)
+    markdown = (
+        generation_input
+        if generation_input is not None
+        else markdown_path.read_text(encoding="utf-8")
+    )
+    rendered = render_card(
+        parse_completion(content),
+        state=state,
+        markdown=markdown_relative,
+    )
+    previous = destination.read_bytes() if destination.exists() else None
+    atomic_write(destination, rendered)
+    try:
+        record_card_artifact(
+            paper_dir,
+            slug,
+            card_path=destination,
+            model=model,
+            prompt=prompt,
+            generation_input=markdown,
+            request_settings=request_settings,
+        )
+    except BaseException:
+        if previous is None:
+            destination.unlink(missing_ok=True)
+        else:
+            atomic_write(destination, previous)
+        raise
+    return destination
 
 
 def generate_one(
@@ -457,38 +598,27 @@ def generate_one(
     """Generate and atomically publish one validated, canonical card."""
     destination = card_path(paper_dir, slug, model)
     if destination.exists() and not force:
-        record_artifacts(paper_dir, slug)
         return destination
 
-    state, markdown_path, markdown_relative = _card_source(paper_dir, slug)
+    _, markdown_path, _ = _card_source(paper_dir, slug)
     markdown = markdown_path.read_text(encoding="utf-8")
-    response = client.chat.completions.create(  # type: ignore[attr-defined]
+    response = request_completion(
+        client,
         model=model,
-        max_tokens=CARD_MAX_TOKENS,
-        messages=[
-            {"role": "system", "content": prompt},
-            {"role": "user", "content": markdown},
-        ],
+        prompt=prompt,
+        markdown=markdown,
     )
-    content = response.choices[0].message.content
-    if not content:
-        raise ValueError("empty completion")
-    rendered = render_card(
-        parse_completion(content),
-        state=state,
-        markdown=markdown_relative,
+    content = completion_content(response)
+    return publish_completion(
+        content,
+        paper_dir=paper_dir,
+        slug=slug,
+        model=model,
+        prompt=prompt,
+        request_settings=(("max_tokens", CARD_MAX_TOKENS),),
+        force=force,
+        generation_input=markdown,
     )
-    previous = destination.read_bytes() if destination.exists() else None
-    atomic_write(destination, rendered)
-    try:
-        record_artifacts(paper_dir, slug)
-    except BaseException:
-        if previous is None:
-            destination.unlink(missing_ok=True)
-        else:
-            atomic_write(destination, previous)
-        raise
-    return destination
 
 
 def run(
@@ -524,9 +654,6 @@ def run(
         )
         return
 
-    for stem, destination in papers:
-        if destination.exists() and not force:
-            record_artifacts(destination.parent, stem)
     pending = [paper for paper in papers if force or not paper[1].exists()]
     skipped = len(papers) - len(pending)
     if not pending:

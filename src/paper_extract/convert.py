@@ -45,9 +45,11 @@ class ConversionOptions:
     use_llm: bool
     redo_inline_math: bool
     model: str
+    cleanup_max_retries: int = 0
 
     def state_values(self) -> tuple[tuple[str, str | int | bool | None], ...]:
         return (
+            ("cleanup_max_retries", self.cleanup_max_retries),
             ("force_ocr", self.force_ocr),
             ("highres_dpi", self.highres_dpi),
             ("mode", self.mode),
@@ -92,6 +94,7 @@ def create_converter(options: ConversionOptions, api_key: str | None) -> object:
                 "llm_service": "marker.services.openrouter.OpenRouterService",
                 "openrouter_model": options.model,
                 "openrouter_api_key": api_key,
+                "max_retries": options.cleanup_max_retries,
             }
         )
 

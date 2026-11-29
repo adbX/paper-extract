@@ -154,12 +154,12 @@ def test_results_restores_interrupted_backup(
     results_dir.mkdir(parents=True)
     (results_dir / "curated.md").write_text("keep", encoding="utf-8")
     (paper_dir / "paper.md").write_text("body", encoding="utf-8")
-    (paper_dir / "paper_paper.json").write_text("{}", encoding="utf-8")
+    (paper_dir / "paper_manifest.json").write_text("{}", encoding="utf-8")
     backup = paper_dir / ".paper-extract-results-backup"
     results_dir.replace(backup)
     monkeypatch.setattr(
         results,
-        "load_state",
+        "load_manifest",
         lambda _path: SimpleNamespace(
             artifacts=SimpleNamespace(results=("results/curated.md",))
         ),
