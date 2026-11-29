@@ -1105,6 +1105,7 @@ dependencies = [
     { name = "python-dotenv" },
     { name = "pyyaml" },
     { name = "rich" },
+    { name = "six" },
 ]
 
 [package.optional-dependencies]
@@ -1124,6 +1125,7 @@ requires-dist = [
     { name = "python-dotenv", specifier = ">=1.0" },
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "rich", specifier = ">=13" },
+    { name = "six", specifier = ">=1.17" },
     { name = "zotmd", marker = "extra == 'zotero'", specifier = ">=0.6,<0.7" },
 ]
 provides-extras = ["zotero"]

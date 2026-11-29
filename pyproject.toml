@@ -11,6 +11,7 @@ authors = [
 requires-python = ">=3.13"
 dependencies = [
     "marker-pdf==2.0.0",
+    "six>=1.17",  # Marker 2.0.0 imports six but does not declare it.
     "rich>=13",
     "python-dotenv>=1.0",
     "openai>=1.0",

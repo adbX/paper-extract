@@ -3,6 +3,7 @@
 ## 0.2.0 (unreleased)
 
 - Install the base CLI from GitHub for manual PDFs and offline catalog queries. The optional `zotero` extra uses the published ZotMD 0.6 dependency; neither install needs another checkout.
+- Include `six`, which Marker 2.0.0 needs for Markdown conversion even when its other dependencies do not install it.
 - Discover all non-trashed top-level bibliographic items through Zotero's local API rather than filtering by tag. Convert eligible, already-local managed PDFs; use `select-attachment` to resolve ambiguous choices without modifying Zotero.
 - Preview exact jobs with `sync --dry-run` and approve processing interactively or with `--yes`. Local execution remains the default. Scoped sync uses repeatable `--source-id`; paid requests have no automatic retries.
 - Record source identity, document hashes, generation provenance, and artifact checksums in portable manifests. Use `migration-check` to assess existing bundles without writes and `migration-adopt --paper` to adopt one verified bundle without regeneration.
