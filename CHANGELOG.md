@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## Unreleased
+
+- Fix PDF conversion on new installs by keeping PyTorch below 2.16. Marker still needs `torch.jit.script`, which PyTorch removed in 2.16.
+
+## 0.2.0 (2026-11-29)
 
 - Install the base CLI from GitHub for manual PDFs and offline catalog queries. The optional `zotero` extra uses the published ZotMD 0.6 dependency; neither install needs another checkout.
 - Include `six`, which Marker 2.0.0 needs for Markdown conversion even when its other dependencies do not install it.
