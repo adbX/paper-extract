@@ -5,7 +5,7 @@ from pathlib import Path
 import tomllib
 
 
-DEFAULT_MODEL = "google/gemini-2.5-flash"
+DEFAULT_MODEL = "google/gemini-3.8-flash"
 DEFAULT_CONVERT_MODEL = "google/gemini-3.5-flash"
 DEFAULT_PDFS = "papers/pdfs"
 DEFAULT_OUT = "papers/md"

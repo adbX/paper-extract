@@ -448,6 +448,10 @@ def card_path(paper_dir: Path, slug: str, model: str) -> Path:
     return paper_dir / f"{slug}-card-{model_slug(model)}.md"
 
 
+class CardModelUnavailable(RuntimeError):
+    """OpenRouter confirmed that no provider serves the requested card model."""
+
+
 def request_completion(
     client: object,
     *,
@@ -459,15 +463,29 @@ def request_completion(
     ),
 ) -> object:
     """Issue one card request using the exact approved settings."""
+    import openai
+
     create = getattr(getattr(getattr(client, "chat"), "completions"), "create")
-    return create(
-        model=model,
-        messages=[
-            {"role": "system", "content": prompt},
-            {"role": "user", "content": markdown},
-        ],
-        **dict(request_settings),
-    )
+    try:
+        return create(
+            model=model,
+            messages=[
+                {"role": "system", "content": prompt},
+                {"role": "user", "content": markdown},
+            ],
+            **dict(request_settings),
+        )
+    except openai.NotFoundError as exc:
+        # OpenRouter also returns 404 for account-specific routing restrictions.
+        message = exc.body.get("message") if isinstance(exc.body, Mapping) else None
+        if not isinstance(message, str) or not re.search(
+            r"\bno provider serves this model(?: anymore)?(?:[.!]|$)", message, re.I
+        ):
+            raise
+        raise CardModelUnavailable(
+            f"OpenRouter no longer serves {model}. "
+            "Set [card].model to a model from https://openrouter.ai/models."
+        ) from exc
 
 
 def _json_value(value: object) -> object:
@@ -638,24 +656,33 @@ def run(
         console.print(f"[yellow]No converted papers found in[/] {out_path.resolve()}")
         return
 
-    papers: list[tuple[str, Path]] = []
+    pending: list[Path] = []
+    skipped = other_models = 0
     for paper_dir in sorted(
         path
         for path in out_path.iterdir()
         if path.is_dir() and not path.name.startswith(".paper-extract-")
     ):
-        markdown = paper_dir / f"{paper_dir.name}.md"
-        if markdown.exists():
-            papers.append((paper_dir.name, card_path(paper_dir, paper_dir.name, model)))
+        slug = paper_dir.name
+        if not (paper_dir / f"{slug}.md").is_file():
+            continue
+        destination = card_path(paper_dir, slug, model)
+        if not force and destination.exists():
+            skipped += 1
+            continue
+        pending.append(paper_dir)
+        if any(
+            path != destination and path.is_file()
+            for path in paper_dir.glob(f"{slug}-card-*.md")
+        ):
+            other_models += 1
 
-    if not papers:
+    if not pending and not skipped:
         console.print(
             f"[yellow]No <paper>/<paper>.md files found in[/] {out_path.resolve()}"
         )
         return
 
-    pending = [paper for paper in papers if force or not paper[1].exists()]
-    skipped = len(papers) - len(pending)
     if not pending:
         console.print(
             f"\n[bold]Done.[/] generated=0 skipped={skipped} failed=0 "
@@ -663,8 +690,14 @@ def run(
         )
         return
 
+    console.print(
+        f"Planned paid requests: {len(pending)} with {model}.\n"
+        f"Papers with a card from another model: {other_models}.",
+        markup=False,
+    )
     client = create_client(base_url, api_key)
     generated = failed = 0
+    model_unavailable = False
 
     with Progress(
         TextColumn("[progress.description]{task.description}"),
@@ -673,29 +706,39 @@ def run(
         TimeElapsedColumn(),
         console=console,
     ) as progress:
-        task = progress.add_task("Carding", total=len(papers))
-        for stem, destination in papers:
+        task = progress.add_task("Carding", total=len(pending))
+        for paper_dir in pending:
+            stem = paper_dir.name
             progress.update(task, description=f"[cyan]{stem[:48]}[/]")
-            if destination.exists() and not force:
-                progress.advance(task)
-                continue
-
             try:
                 generate_one(
                     client,
-                    paper_dir=destination.parent,
+                    paper_dir=paper_dir,
                     slug=stem,
                     model=model,
                     prompt=prompt,
                     force=force,
                 )
                 generated += 1
+            except CardModelUnavailable as exc:
+                failed += 1
+                model_unavailable = True
+                console.print(
+                    f"FAILED {stem}: {exc} Or use card --model ID.",
+                    style="red",
+                    markup=False,
+                )
+                progress.advance(task)
+                break
             except Exception as exc:  # noqa: BLE001 - one paper must not abort the batch
                 failed += 1
                 console.print(f"[red]FAILED[/] {stem}: {exc}")
             progress.advance(task)
 
+    blocked = len(pending) - generated - failed
     console.print(
         f"\n[bold]Done.[/] generated={generated} skipped={skipped} failed={failed} "
-        f"-> {out_path.resolve()}"
+        f"model-skipped={blocked} -> {out_path.resolve()}"
     )
+    if model_unavailable:
+        raise SystemExit(1)

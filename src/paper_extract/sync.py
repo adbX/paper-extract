@@ -1530,8 +1530,15 @@ def run(
             failed += 1
             console.print(f"[red]FAILED[/] {item.paper.slug}: {safe_error(exc)}")
 
+    # All new card requests in this plan use the same configured model.
+    model_unavailable = False
+    model_skipped = 0
     for plan in jobs:
         paper = plan.paper
+        if model_unavailable and plan.provider_request:
+            model_skipped += 1
+            console.print(f"[yellow]SKIPPED[/] {paper.slug}: card model unavailable")
+            continue
         try:
             result = worker.execute_job(
                 plan.job,
@@ -1562,6 +1569,10 @@ def run(
                     f"[yellow]CHECKPOINTED[/] {paper.slug}: approved stages complete; "
                     "card or results still required for publication"
                 )
+        except card.CardModelUnavailable as exc:
+            failed += 1
+            model_unavailable = True
+            console.print(f"FAILED {paper.slug}: {exc}", style="red", markup=False)
         except Exception as exc:  # noqa: BLE001 - continue independent records
             failed += 1
             console.print(
@@ -1579,9 +1590,11 @@ def run(
         f"converted={converted} refreshed={refreshed} "
         f"cards={generated} results={harvested} retained={retained + deferred} "
         f"unresolved={len(work.pending)} inactive={len(work.inactive)} "
-        f"duplicates={work.duplicates} failed={failed} "
+        f"duplicates={work.duplicates} failed={failed} model-skipped={model_skipped} "
         f"catalog={len(entries)} -> {catalog_path.resolve()}"
     )
+    if model_unavailable:
+        raise SystemExit(1)
 
 
 def _print_collection(console: Console, summary: Any) -> None:

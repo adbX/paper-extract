@@ -28,6 +28,7 @@ mode = "local"
 # [convert]
 # use_llm = false
 
-# Optional: supply your own UTF-8 context for card generation.
+# Optional: choose an OpenRouter model or supply your own UTF-8 context for cards.
 # [card]
+# model = "google/gemini-3.8-flash"
 # context = "research-focus.md"

@@ -63,7 +63,9 @@ Show me the search result and where to find the converted paper.
 
 ## What else you can do
 
-[Add cards](#cards) with summaries that cite sections and pages of the PDF. Set `OPENROUTER_API_KEY` first. For each missing card, `card` sends the full converted paper to a model through [OpenRouter](https://openrouter.ai/) and may incur charges.
+[Add cards](#cards) with summaries that cite sections and pages of the PDF. Set `OPENROUTER_API_KEY` first. Each request sends the full converted paper through [OpenRouter](https://openrouter.ai/) and may incur charges.
+
+The default card model has changed. `card` can request a second paid card for a paper that already has one from another model, even without `--force`. `sync` keeps existing cards when only the model changes.
 
 ```bash
 paper-extract card
@@ -112,7 +114,7 @@ Start with the [example TOML](paper-extract.example.toml). Command options overr
 | `convert.use_llm` | `true` for cleanup with an API key |
 | `convert.redo_inline_math` | `false` |
 | `convert.model` | `google/gemini-3.5-flash` |
-| `card.model` | `google/gemini-2.5-flash` |
+| `card.model` | `google/gemini-3.8-flash` |
 | `card.context` | Optional path to research interests |
 | `card.prompt` | Optional path to a replacement prompt, instead of `card.context` |
 | `zotero.attachment_selections` | `attachment-selections.toml` when `[zotero]` is present |
@@ -228,7 +230,7 @@ This command works from the converted paper. If a table is missing, compare the 
 <details>
 <summary><code>card</code> Summarize converted papers with sources</summary>
 
-`paper-extract card [--out DIR] [--model ID] [--context FILE | --prompt FILE] [--force]` requires `OPENROUTER_API_KEY`. It makes a paid request for each converted paper that needs a card for that model. There is no approval prompt.
+`paper-extract card [--out DIR] [--model ID] [--context FILE | --prompt FILE] [--force]` requires `OPENROUTER_API_KEY`. It prints the model, the number of planned paid requests and how many of those papers have cards from other models. Requests start without an approval prompt.
 
 ```bash
 paper-extract card --context research-focus.md
@@ -240,7 +242,7 @@ paper-extract card --context research-focus.md
 - `--prompt FILE` replaces the whole prompt. Keep the required headings, `Source:` lines and one to six distinct tags from the prompt's list. Both file options require nonempty UTF-8 text. Choose only one.
 - `--force` requests and replaces existing cards for the selected model, even if only the prompt changed.
 
-A card such as `example-card-gemini-2.5-flash.md` sits beside the converted paper. Use its `Source:` lines to check claims against the PDF. The tool checks the format, not whether a claim is true. Run `paper-extract index` after adding cards.
+A card such as `example-card-gemini-3.8-flash.md` sits beside the converted paper. Use its `Source:` lines to check claims against the PDF. The tool checks the format, not whether a claim is true. Run `paper-extract index` after adding cards. If there is no card for the selected model, the catalog can still point to an older card.
 
 </details>
 
@@ -360,6 +362,8 @@ Check `paid-cards`, cleanup settings and any retries. A normal `sync` asks befor
 `sync` makes a new paper's folder visible only when the converted paper, card and `results/INDEX.md` are all ready. Skipping a step can leave work under `paths.out/.paper-extract-work/` until a later sync finishes it. For visible files without cards, use [the standalone commands](#try-one-pdf).
 
 Paid requests don't retry automatically. If a step fails or the provider's response is uncertain, preview again before approving another attempt. A failed refresh leaves the previous files in place.
+
+If OpenRouter reports that no provider serves the card model, `card` and local `sync` skip later papers that need a new request to that model. They report `model-skipped` and exit with an error. Choose a [supported model](https://openrouter.ai/models) under `[card]` in your config and preview `sync --dry-run` again. Local sync reuses completed conversions for unchanged PDFs.
 
 </details>
 
