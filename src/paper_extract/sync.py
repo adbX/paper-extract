@@ -1369,6 +1369,47 @@ def _approve_local_batch(*, yes: bool, location: str = "local") -> None:
         raise SystemExit("aborted: processing batch was not approved")
 
 
+@dataclass(frozen=True, slots=True)
+class _LocalProgress:
+    console: Console
+    label: str
+    started: float
+    provider_request: bool = False
+
+    def line(self, message: str, style: str | None = None) -> None:
+        self.console.print(
+            f"{self.label}  {message}", style=style, markup=False, highlight=False
+        )
+
+    def observe(self, event: worker.StageEvent, stage: JobStage, _paid: bool) -> None:
+        if event != "started":
+            return
+        if stage == "conversion":
+            self.line("Converting PDF…")
+        elif stage == "card":
+            self.line(
+                "Generating card…"
+                if self.provider_request
+                else "Using saved card response…"
+            )
+        elif stage == "results":
+            self.line("Extracting tables and figures…")
+
+    def elapsed(self) -> str:
+        minutes, seconds = divmod(int(time.monotonic() - self.started), 60)
+        if minutes:
+            return f"{minutes}m {seconds}s"
+        return f"{seconds}s" if seconds else "<1s"
+
+    def published(self, warning: str | None) -> None:
+        self.line(f"Published in {self.elapsed()}.", "green")
+        if warning:
+            self.line(f"Could not remove the checkpoint: {warning}", "yellow")
+
+    def failed(self, exc: Exception, source: Path | None) -> None:
+        self.line(f"FAILED after {self.elapsed()}: {safe_error(exc, source)}", "red")
+
+
 def run(
     config: Config,
     *,
@@ -1468,10 +1509,8 @@ def run(
             "error: OPENROUTER_API_KEY not set "
             "(required for missing cards; use --no-card to skip them)."
         )
-    conversion_jobs = tuple(
-        plan for plan in jobs if "conversion" in plan.job.requested_stages
-    )
-    if conversion_jobs and config.convert.use_llm and api_key is None:
+    needs_conversion = any("conversion" in plan.job.requested_stages for plan in jobs)
+    if needs_conversion and config.convert.use_llm and api_key is None:
         console.print(
             "[yellow]OPENROUTER_API_KEY not set; conversion LLM cleanup is disabled.[/]"
         )
@@ -1501,7 +1540,11 @@ def run(
             console.print(
                 f"[red]FAILED[/] {paper.slug}: {safe_error(exc, paper.source.path)}"
             )
-    converter = create_converter(options, api_key) if conversion_jobs else None
+
+    converter = None
+    if needs_conversion:
+        console.print("Loading Marker…")
+        converter = create_converter(options, api_key)
     client = (
         card.create_client(card_base_url, api_key, card.CARD_MAX_RETRIES)
         if provider_requests and api_key is not None
@@ -1509,6 +1552,9 @@ def run(
     )
 
     for item in recovered:
+        progress = _LocalProgress(
+            console, f"Recovery: {item.paper.slug}", time.monotonic()
+        )
         try:
             assert item.progress.manifest is not None
             result = worker.WorkerResult(
@@ -1521,24 +1567,29 @@ def run(
                 results_harvested=False,
             )
             warning = worker.publish_local(result, item.paper.destination)
-            if warning:
-                console.print(
-                    f"[yellow]Published {item.paper.slug}, but its successful "
-                    f"checkpoint could not be removed: {warning}[/]"
-                )
+            progress.published(warning)
         except Exception as exc:  # noqa: BLE001 - continue independent records
             failed += 1
-            console.print(f"[red]FAILED[/] {item.paper.slug}: {safe_error(exc)}")
+            progress.failed(exc, item.paper.source.path)
 
     # All new card requests in this plan use the same configured model.
     model_unavailable = False
     model_skipped = 0
-    for plan in jobs:
+    for position, plan in enumerate(jobs, 1):
         paper = plan.paper
+        label = f"[{position}/{len(jobs)}] {paper.slug}"
         if model_unavailable and plan.provider_request:
             model_skipped += 1
-            console.print(f"[yellow]SKIPPED[/] {paper.slug}: card model unavailable")
+            console.print(
+                f"{label}  SKIPPED: card model unavailable.",
+                style="yellow",
+                markup=False,
+                highlight=False,
+            )
             continue
+        progress = _LocalProgress(
+            console, label, time.monotonic(), provider_request=plan.provider_request
+        )
         try:
             result = worker.execute_job(
                 plan.job,
@@ -1551,6 +1602,7 @@ def run(
                 allow_card_retry=plan.retry_card,
                 seed=plan.seed,
                 existing_bundle=plan.existing_bundle,
+                on_stage_event=progress.observe,
             )
             converted += int(result.converted)
             generated += int(result.card_generated)
@@ -1558,26 +1610,19 @@ def run(
             if result.manifest.status.complete:
                 warning = worker.publish_local(result, paper.destination)
                 refreshed += int(plan.action == "refresh")
-                if warning:
-                    console.print(
-                        f"[yellow]Published {paper.slug}, but its successful "
-                        f"checkpoint could not be removed: {warning}[/]"
-                    )
+                progress.published(warning)
             else:
                 retained += 1
-                console.print(
-                    f"[yellow]CHECKPOINTED[/] {paper.slug}: approved stages complete; "
-                    "card or results still required for publication"
+                progress.line(
+                    f"CHECKPOINTED in {progress.elapsed()}. "
+                    "Still needs a card or results.",
+                    "yellow",
                 )
-        except card.CardModelUnavailable as exc:
-            failed += 1
-            model_unavailable = True
-            console.print(f"FAILED {paper.slug}: {exc}", style="red", markup=False)
         except Exception as exc:  # noqa: BLE001 - continue independent records
             failed += 1
-            console.print(
-                f"[red]FAILED[/] {paper.slug}: {safe_error(exc, paper.source.path)}"
-            )
+            if isinstance(exc, card.CardModelUnavailable):
+                model_unavailable = True
+            progress.failed(exc, paper.source.path)
 
     entries = library.rebuild(
         workspace,
