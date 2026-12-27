@@ -1,308 +1,537 @@
 # paper-extract
 
-`paper-extract` turns scientific-paper PDFs into a Markdown library with extracted figures and tables. It can also generate a compact, structured card for each paper so later prompts can cite the card instead of including the full paper.
+`paper-extract` converts scientific papers from PDF to Markdown, saves tables and figures as separate files, and builds a searchable catalog.
 
-[marker](https://github.com/datalab-to/marker) performs PDF conversion. Optional conversion cleanup and card generation use models through [OpenRouter](https://openrouter.ai).
+```text
+papers/
+├── pdfs/example.pdf
+└── md/example/
+    ├── example.md
+    ├── …
+    └── results/
+        ├── INDEX.md
+        └── table-01.md
+paper-library.jsonl
+```
 
-## Requirements
+[Agent setup](#set-up-with-an-agent) | [Reference](#reference) | [Blog post](https://adhi.dev/writing/paper-extract)
 
-- Python 3.13 (the version used for the commands below)
-- [uv](https://docs.astral.sh/uv/)
-- An OpenRouter API key for card generation or conversion cleanup
-- `llama.cpp` on Apple Silicon when marker uses its vision model
-- Zotero 10 with its local API enabled and the optional `zotero` extra for all-library bibliographic discovery
-- OpenSSH and rsync 3 on both hosts when remote execution is enabled
+## Try one PDF
+
+Install with [uv](https://docs.astral.sh/uv/). You don't need an API key or Zotero for this example.
+
+```bash
+uv tool install --python 3.13 \
+  --with torch==2.12.1 --with torchvision==0.27.1 \
+  'git+https://github.com/adbX/paper-extract.git'
+```
+
+In an empty folder, start a new Bash session and copy in one PDF. Replace `/path/to/paper.pdf` with its path.
+
+```bash
+unset PAPER_EXTRACT_CONFIG  # Use this folder for the example
+mkdir -p papers/pdfs
+cp "/path/to/paper.pdf" papers/pdfs/example.pdf
+```
+
+[Marker](https://github.com/datalab-to/marker) downloads several gigabytes of model weights on the first run. These commands process the PDF locally:
+
+```bash
+paper-extract convert --mode fast --no-use-llm  # Convert the PDF to Markdown
+paper-extract results                           # Save tables and figures
+paper-extract index                             # Build the catalog
+paper-extract search example --field title      # Find the converted paper
+```
+
+Check that `convert` reports `converted=1` and `failed=0`. If conversion failed, [check the installation](#model-setup) before continuing. The catalog uses the filename without `.pdf` as the title. The last command prints the path to the converted paper:
+
+```text
+example [unresolved]
+  …/papers/md/example/example.md
+```
+
+Here `unresolved` means you skipped the card, an optional summary of the paper. You can already read `example.md` and open `results/INDEX.md` to find the extracted tables and figures.
+
+## Set up with an agent
+
+Paste this into a coding agent that can run commands on your computer. If it can't open the link, paste the [setup instructions](docs/agent-setup.md) instead.
+
+```text
+Help me set up paper-extract for one PDF. Read these instructions first:
+https://raw.githubusercontent.com/adbX/paper-extract/main/docs/agent-setup.md
+Ask which PDF and folder to use. Run the local example without paid calls.
+Show me the search result and where to find the converted paper.
+```
+
+## What else you can do
+
+[Add cards](#cards) with summaries that cite sections and pages of the PDF. Set `OPENROUTER_API_KEY` first. For each missing card, `card` sends the full converted paper to a model through [OpenRouter](https://openrouter.ai/) and may incur charges.
+
+```bash
+paper-extract card
+paper-extract index
+```
+
+[Preview a Zotero sync](#zotero-setup) after installing the Zotero extra and enabling the local API. Check the proposed conversions, paid cards and unresolved items before you approve any work.
+
+```bash
+paper-extract --config paper-extract.toml sync --dry-run
+```
+
+[Let an agent find a paper](#search-skill) in your catalog before searching the web. Each match gives the path to the converted paper in `record.artifacts.markdown`.
+
+```bash
+paper-extract search example --field title --json
+```
+
+## Reference
+
+Run `paper-extract --help` to list commands. Use `-h` or `--help` after any command, including `paper-extract worker run --help`, to see its options.
+
+### Setup and configuration
+
+<details>
+<summary><code>--config</code> Select a folder and settings</summary>
+
+```bash
+paper-extract --config paper-extract.toml convert --no-use-llm
+paper-extract --config paper-extract.toml search example
+```
+
+Put `--config PATH` before the command. It overrides `PAPER_EXTRACT_CONFIG`. Without either, commands use the current folder and built-in defaults. They don't search for a config file. `worker` ignores `PAPER_EXTRACT_CONFIG`.
+
+Start with the [example TOML](paper-extract.example.toml). Command options override TOML values, which override the defaults below. Omit any settings you don't need. Unknown keys are errors.
+
+| TOML key | Default or accepted values |
+|---|---|
+| `paths.pdfs` | `papers/pdfs` |
+| `paths.out` | `papers/md` |
+| `paths.catalog` | `paper-library.jsonl` |
+| `convert.mode` | Marker chooses by device. Set `fast` or `balanced` to override. |
+| `convert.force_ocr` | `false` |
+| `convert.ocr_inline_math` | Marker chooses by mode. Set `true` or `false` to override. |
+| `convert.highres_dpi` | Marker uses `192`. Set a positive integer to override. |
+| `convert.use_llm` | `true` for cleanup with an API key |
+| `convert.redo_inline_math` | `false` |
+| `convert.model` | `google/gemini-3.5-flash` |
+| `card.model` | `google/gemini-2.5-flash` |
+| `card.context` | Optional path to research interests |
+| `card.prompt` | Optional path to a replacement prompt, instead of `card.context` |
+| `zotero.attachment_selections` | `attachment-selections.toml` when `[zotero]` is present |
+| `execution.mode` | `local` by default, or `remote` |
+| `execution.remote.ssh_host` | SSH destination, required in `[execution.remote]` |
+| `execution.remote.workspace` | Folder on the worker, required in `[execution.remote]` |
+| `execution.remote.executable` | `paper-extract` |
+| `execution.remote.rsync_path` | `rsync` |
+
+The config file's folder is the starting point for relative paths in TOML and for the default paths. Paths you pass on the command line start in the current folder. The worker interprets its own paths.
+
+</details>
+
+<a name="model-setup"></a>
+
+<details>
+<summary>Python, Marker and OpenRouter</summary>
+
+The package requires Python 3.13 or later. Both install commands use the PyTorch and torchvision versions in [uv.lock](uv.lock). With PyTorch 2.16.0, Marker's layout engine fails because `torch.jit.script` is missing. If you see this error, reinstall using the [base](#try-one-pdf) or [Zotero](#zotero-setup) command with both `--with` options.
+
+Marker 2.0.0 reuses weights in `~/.cache/huggingface`. On Apple Silicon, install `llama.cpp` if you use Marker's vision model:
 
 ```bash
 brew install llama.cpp
 ```
 
-The first conversion downloads several gigabytes of marker model weights to `~/.cache/huggingface`. Later runs reuse them.
+For paid requests, set `OPENROUTER_API_KEY` in the environment or a private `.env` beside the selected config file. Without a config, put `.env` in the current folder. The environment takes precedence. Never put a key in TOML. For remote processing, set the key on the worker.
 
-## Installation
+| Operation | What goes to OpenRouter |
+|---|---|
+| Conversion with LLM cleanup | Selected text or page images. Marker may make several requests per PDF. |
+| Card generation | The full converted paper and the prompt, including any research context |
+| `results`, `index`, `search`, `list` | Nothing. These commands run offline. |
 
-Install the base command from the public GitHub default branch (not a PyPI release or a version tag):
+Use `convert --no-use-llm` to keep conversion local even with a key set. To disable cleanup for `sync` too, set `use_llm = false` under `[convert]`. This does not disable cards.
 
-```bash
-uv tool install --python 3.13 'git+https://github.com/adbX/paper-extract.git'
-paper-extract --help
-```
+</details>
 
-The base installation supports manual PDF conversion, catalog indexing, and offline search. Zotero discovery additionally requires `paper-extract[zotero]`:
+<a name="zotero-setup"></a>
 
-```bash
-uv tool install --python 3.13 'paper-extract[zotero] @ git+https://github.com/adbX/paper-extract.git'
-```
+<details>
+<summary>Zotero setup and eligible PDFs</summary>
 
-The extra installs ZotMD 0.6 from PyPI. To enable discovery, open Zotero 10, enable its local API in Settings → Advanced, and add the `[zotero]` section shown under [Configuration](#configuration). Only already-local Zotero-managed PDFs can be processed; no Zotero web API key or attachment download is needed. Omit the section for a manual-PDF-only workspace.
-
-## Credentials
-
-Set `OPENROUTER_API_KEY` in the process environment or in a `.env` file. Credentials cannot be stored in the TOML configuration.
-
-When a config is selected, `.env` is loaded from the config file's directory; otherwise it is loaded from the invocation directory. An existing process-level value takes precedence. Worker commands ignore `PAPER_EXTRACT_CONFIG`: pass the root `--config` option explicitly to select a worker-side `.env`.
-
-`card` requires a key. Local `sync` requires one before making paid card requests; `convert` warns and disables optional LLM cleanup without one. For remote jobs, provide the key on the worker, not the coordinator. `index`, `search`, `list`, and `results` require no key and make no network requests.
-
-## Basic usage
-
-Start in your workspace directory. Place a PDF in `papers/pdfs/` and preview the plan. No config file, credentials, Zotero, or SSH worker is needed for this preview. Output defaults to `papers/md/` and the catalog to `paper-library.jsonl`:
+Install this variant instead of the base command. It includes [ZotMD](https://github.com/adbX/zotmd) 0.6 from PyPI.
 
 ```bash
-paper-extract sync --dry-run
-paper-extract sync                      # review before approving paid stages
-paper-extract search '10.1000/example' --field doi --json
-paper-extract list --format jsonl
+uv tool install --python 3.13 \
+  --with torch==2.12.1 --with torchvision==0.27.1 \
+  'paper-extract[zotero] @ git+https://github.com/adbX/paper-extract.git'
 ```
 
-`sync` reconciles manual PDFs and, when `[zotero]` is configured, every non-trashed top-level bibliographic Zotero item. By default it plans an exact batch and executes approved work on the invoking machine without SSH or a service. New eligible sources are converted, missing cards are generated, missing results are harvested, and the catalog is rebuilt. Standalone notes and attachments are excluded. Zotero items need a valid citation key and an already-local managed PDF; linked and unavailable PDFs remain unresolved without downloads or Zotero mutations.
-
-The dry run performs source discovery and reports each processing job, document hash, requested stages, model, retry, conversion, paid card, result, duplicate, stale, unresolved, and inactive count without writing or loading models. Ordinary processing asks for approval after printing that plan; `--yes` explicitly approves the same invocation for automation. Non-interactive processing fails closed without `--yes`. Use `--no-card` to avoid paid card generation, `--no-results` to skip result harvesting, and `--refresh-changed` to transactionally replace stale output.
-
-Paid cleanup and card clients use zero automatic retries. One approval permits one attempt for each provider request in the frozen job; Marker may still issue a data-dependent number of distinct cleanup requests. A failed or uncertain paid stage remains checkpointed and requires a newly approved retry instead of silently repeating a request.
-
-Use repeatable `--source-id ID` arguments to restrict one invocation to exact canonical source identities, such as `zotero:user:<library-id>:<item-key>`. A scoped sync still discovers and validates its configured Zotero snapshot, but plans, reconciles, and processes only the named sources. It does not mark unselected manifests inactive, and a missing or ineligible requested identity fails before processing. Omitting the option preserves full-library reconciliation. `--fetch-only` cannot be combined with a source scope.
-
-Omitting `[execution]` selects local execution. `sync --execution local` can explicitly override a configured remote profile for one invocation and never contacts the configured worker.
-
-### Optional: run a batch on a separate SSH worker
-
-On the coordinator, copy `paper-extract.example.toml` to `paper-extract.toml`, set `[execution] mode = "remote"`, and uncomment `[execution.remote]`, `ssh_host`, and `workspace`. Use an SSH alias accessible noninteractively and an absolute worker directory writable by the SSH and worker account. Set `executable` to the worker installation's absolute command path if it is not on the SSH session's `PATH`. Zotero and its extra are needed only on the coordinator for Zotero discovery.
-
-Install the same paper-extract revision and Marker version on both hosts: conversion checks the installed `paper-extract` and `marker-pdf` versions against the approved recipe. On the worker, create a readable `/srv/paper-extract/worker.toml` (an empty TOML file uses defaults); the batch supplies the approved settings and inputs. For paid stages, provision `OPENROUTER_API_KEY` in the worker process environment or in a private `/srv/paper-extract/.env`. Start **one** runner for that workspace:
-
-```bash
-paper-extract --config /srv/paper-extract/worker.toml worker run --workspace /srv/paper-extract
-```
-
-Leave it running in a separate session or supervise that same command with the host's service manager. Submission does not start it. Stop the existing runner before replacing it or using `--once`, which drains the queue and exits; it is not a read-only inspection command.
-
-On the coordinator, preview first. A remote dry run may inspect previously accepted batches over SSH but does not submit, fetch, publish, or make paid calls. Run the second command only when ready to approve the printed jobs; use the batch ID it reports for status and collection:
-
-```bash
-paper-extract --config paper-extract.toml sync --dry-run
-paper-extract --config paper-extract.toml sync
-paper-extract --config paper-extract.toml status --batch BATCH
-paper-extract --config paper-extract.toml sync --fetch-only --batch BATCH
-```
-
-Remote `sync` transfers approved inputs with rsync over SSH and exits after durable acceptance; interrupted transfers resume and repeated acceptance is idempotent. `status` reads worker state without discovery or mutation. `--fetch-only` collects ready bundles without Zotero discovery, submission, or paid requests; omit `--batch` to collect from all known accepted batches. `sync --wait` submits normally and then observes and collects; disconnecting does not stop the worker. A later ordinary remote `sync` collects known ready bundles before proposing new work.
-
-Collection downloads each ready bundle into hidden same-filesystem staging, verifies its complete portable manifest and artifacts, checks that the destination has not changed since approval, publishes it atomically, rebuilds the catalog, and sends a durable delivery acknowledgment. A conflict leaves the local destination and downloaded worker version intact for resolution. Missing previously delivered files are repaired from the retained worker bundle; changed or additional local files are treated as conflicts rather than overwritten.
-
-The coordinator invokes `worker accept` over SSH to verify each whole batch before any job becomes runnable. For read-only diagnostics directly on the worker, use `paper-extract worker inspect --workspace /srv/paper-extract --batch BATCH --json`. An interrupted paid operation without a durable completion checkpoint requires a newly numbered approval before retrying.
-
-If a saved card response failed validation and the validator has since changed, stop the runner while it is idle and recheck that exact job on the worker:
-
-```bash
-paper-extract worker revalidate-card --workspace /srv/paper-extract --job JOB_ID
-```
-
-This uses the retained conversion, original prompt snapshot and saved response. It makes no model requests and does not submit a retry. Restart the runner after the check. If the bundle is ready, use `sync --fetch-only --batch BATCH` on the coordinator. A response that still fails validation stays unpublished.
-
-### Select an attachment and query the catalog
-
-When an item has multiple PDF candidates, `sync` reports `multiple-pdf-candidates` until an explicit choice is persisted:
-
-```bash
-paper-extract --config paper-extract.toml select-attachment ITEM_KEY ATTACHMENT_KEY
-```
-
-The command validates both keys against one stable read-only Zotero snapshot and atomically updates the configured selections file. Every later scan revalidates the chosen attachment. If it disappears or becomes ineligible, the item returns to unresolved state rather than selecting another PDF.
-
-`index` deliberately reconciles portable per-paper manifests and recognizable legacy output, then replaces the catalog. `sync` is the source-aware writer and also rebuilds the catalog after completing its pipeline. `search` and `list` strictly load and validate the existing catalog without discovery or writes. A Git-pulled catalog is therefore a durable offline snapshot even when the consumer has no local source state. A missing or malformed catalog is an error that directs the current writer to run `paper-extract index` or `paper-extract sync`.
-
-`search --field` accepts `doi`, `arxiv`, `citation-key`, `zotero-key`, `title`, `author`, `venue`, `tag`, or `year`. Human output is the default; `search --json` returns ranked matches with state and resolved artifact paths. `list --format jsonl` emits resolved catalog records for agents, while `list --format tsv` emits directory, preview, title, authors, year, venue, identifiers, citation key, and state for external pickers.
-
-The original stage-specific commands remain available:
-
-```bash
-paper-extract convert
-paper-extract card
-paper-extract results
-```
-
-Each stage-specific command skips complete work that already exists. `convert` rejects a same-named output directory without a matching portable manifest rather than treating partial or legacy output as complete. `card --force` regenerates existing cards. `results --force` rebuilds existing `results/` folders, including any manual curation. The standalone commands remain available for manual workflows, but `sync` publishes only complete bundles.
-
-Run `paper-extract <command> --help` for all command options.
-
-## Configuration
-
-Pass a TOML file as a root option before the subcommand:
-
-```bash
-paper-extract --config paper-extract.toml convert
-paper-extract --config paper-extract.toml card
-paper-extract --config paper-extract.toml sync --dry-run
-paper-extract --config paper-extract.toml search 'paper title'
-```
-
-Except for `worker`, `PAPER_EXTRACT_CONFIG` can select the file when `--config` is absent. There is no implicit home-directory or parent-directory search. See [`paper-extract.example.toml`](paper-extract.example.toml) for a generic example.
-
-Only the following schema is accepted:
+Open Zotero 10 and enable its local API in **Settings → Advanced**. Add this section to `paper-extract.toml` in your working folder:
 
 ```toml
-[paths]
-pdfs = "papers/pdfs"
-out = "papers/md"
-catalog = "paper-library.jsonl"
-
-[execution]
-mode = "local"                 # "local" or "remote"
-
-# Required when mode = "remote":
-# [execution.remote]
-# ssh_host = "worker.example.org"  # replace with your SSH destination
-# workspace = "/srv/paper-extract"
-# executable = "/home/worker/.local/bin/paper-extract"
-# rsync_path = "/usr/local/bin/rsync"  # optional worker-side override
-
-# Optional: uncomment both lines to enable local Zotero discovery.
-# [zotero]
-# attachment_selections = "attachment-selections.toml"
-
-[convert]
-mode = "fast"                 # "fast" or "balanced"
-force_ocr = false
-ocr_inline_math = true
-highres_dpi = 192
-use_llm = true
-redo_inline_math = false
-model = "google/gemini-3.5-flash"
-
-[card]
-model = "google/gemini-2.5-flash"
-# context = "research-focus.md"  # optional; supply your own file
-# prompt = "card-prompt.md"   # complete override; cannot be combined with context
+[zotero]
+attachment_selections = "attachment-selections.toml"
 ```
 
-Unknown sections and keys are rejected. Configured modes, value types, paths, models, and DPI are validated before marker or OpenAI is imported. `force` is deliberately CLI-only because persistent force settings could cause paid calls or erase curated output.
+Run the [preview](#what-else-you-can-do) with Zotero open. `sync` checks all top-level bibliographic items in your Zotero library except those in the trash. It skips standalone notes and attachments. Each paper needs a citation key and a Zotero-managed PDF stored on this computer.
 
-The presence of `[zotero]` enables all-library bibliographic discovery during `sync`; omitting the table keeps every command independent of ZotMD. `attachment_selections` names a private TOML file that stores validated parent-item-to-attachment choices for ambiguous items. ZotMD owns local API access and Zotero record parsing.
+`paper-extract` doesn't change Zotero, download attachments or need a Zotero web API key. Linked or unavailable PDFs remain unresolved. For multiple PDFs, use `select-attachment` under [Update a collection](#update-a-collection). Omit `[zotero]` to use only files in the input folder.
 
-Omitting `[execution]` is equivalent to `mode = "local"`. A remote profile requires a non-empty SSH host and worker workspace; the workspace string is interpreted on the worker and is never resolved relative to the coordinator's config file. `sync --execution local|remote` overrides the mode for one invocation. Remote selection never falls back to local processing. The SSH alias must resolve through the user's SSH configuration, and the rsync executables on both hosts must support `--protect-args`. The optional remote `executable` defaults to `paper-extract`; set it to an absolute worker-side path when noninteractive SSH does not include the installation directory in `PATH`. The optional `rsync_path` defaults to `rsync`; set it to the worker-side rsync 3 path when noninteractive SSH resolves an incompatible system rsync.
+</details>
 
-Precedence is:
+### Convert PDFs
 
-1. `--config` over `PAPER_EXTRACT_CONFIG` when selecting a file.
-2. Explicit subcommand flags over TOML values.
-3. TOML values over built-in defaults.
-4. A process-level `OPENROUTER_API_KEY` over the selected `.env` file.
+<details>
+<summary><code>convert</code> Turn PDFs into Markdown</summary>
 
-Relative paths in TOML resolve from the TOML file's directory. Built-in paper paths also resolve there when a config is selected, so that directory becomes the workspace root. Explicit CLI paths remain relative to the invocation directory.
-
-Configurable booleans have positive and negative CLI forms. For example, `--ocr-inline-math` can override `false` in TOML, while `--no-ocr-inline-math` can override `true`.
-
-## Agent skill
-
-This repository ships a cross-tool `paper-library` skill in [`.claude/skills/paper-library`](.claude/skills/paper-library). The directory name identifies the shared source location; using the skill does not require Claude Code.
-
-Keep a local clone so the skill can stay linked to the version you update. Install the [`zotero` extra](#installation) for all-library Zotero discovery, then copy and edit the example configuration:
+`paper-extract convert [options]` reads `*.pdf` directly inside the input folder. It doesn't search subfolders. With a key, cleanup can send text and images to OpenRouter. Without a key, `convert` warns and skips cleanup.
 
 ```bash
-git clone https://github.com/adbX/paper-extract.git
-cd paper-extract
-uv tool install --python 3.13 'paper-extract[zotero] @ git+https://github.com/adbX/paper-extract.git'
-mkdir -p "$HOME/.config/paper-extract"
-cp paper-extract.example.toml "$HOME/.config/paper-extract/paper-extract.toml"
-export PAPER_EXTRACT_CONFIG="$HOME/.config/paper-extract/paper-extract.toml"
+paper-extract convert --pdfs drafts --out converted --mode fast --no-use-llm
 ```
 
-Set `PAPER_EXTRACT_CONFIG` in the environment that launches the agent. Paths in the copied TOML remain relative to its directory until you replace them. Uncomment `[zotero]` and its setting if you want Zotero discovery. Run `paper-extract sync --dry-run` to check discovery and planned paid stages, then `paper-extract sync` or `paper-extract index` to create the catalog.
+| Option | Effect |
+|---|---|
+| `--pdfs DIR`, `--out DIR` | Read `papers/pdfs` and write `papers/md` by default. |
+| `--mode MODE` | `fast` uses CPU detectors. `balanced` uses a vision model for layout. Marker defaults to `balanced` on CUDA and `fast` on CPU or Apple Silicon. |
+| `--force-ocr`, `--no-force-ocr` | Recognize text on every page. By default Marker uses the PDF text when usable. |
+| `--ocr-inline-math`, `--no-ocr-inline-math` | Recognize equations inside lines of text. On by default in `balanced`, off in `fast`. |
+| `--highres-dpi N` | Resolution of saved figures and page crops, in dots per inch. Positive integer, normally `192`. |
+| `--use-llm`, `--no-use-llm` | Enable or disable model cleanup. On by default with a key. |
+| `--redo-inline-math`, `--no-redo-inline-math` | Revisit inline equations during cleanup. Off by default. |
+| `--model ID` | OpenRouter cleanup model. See [defaults](#setup-and-configuration). |
 
-OpenCode scans the Claude-compatible skill root, while Codex and OMP use the shared agents root. From the repository clone, deploy one direct link and one shared-root link:
+`My Paper.pdf` becomes `my-paper/my-paper.md` under the output folder. The paper's folder also holds images, Marker metadata and a `_manifest.json` file that ties the output to the PDF. Keep those files together. In the converted paper, `{0}` marks the start of PDF page 1.
+
+`convert` skips matching conversions. If two names map to the same folder, rename one PDF. If a folder lacks matching files or a manifest, inspect it before choosing another output path. For a changed PDF, see `sync --refresh-changed` under [Update a collection](#update-a-collection).
+
+</details>
+
+<details>
+<summary><code>results</code> Save tables and figures</summary>
+
+`paper-extract results [--out DIR] [--force]` reads converted papers under `papers/md` by default. It skips existing `results/` folders. **`--force` replaces those folders, including your edits.**
 
 ```bash
-mkdir -p "$HOME/.claude/skills" "$HOME/.agents/skills"
-ln -s "$(pwd -P)/.claude/skills/paper-library" "$HOME/.claude/skills/paper-library"
-ln -s "$HOME/.claude/skills/paper-library" "$HOME/.agents/skills/paper-library"
+paper-extract results --out converted
 ```
 
-Add the following rule to the relevant project or global `AGENTS.md`:
+Open `results/INDEX.md` in the paper's folder. It lists the files and flags captions with no matching table or figure. The Page column counts from zero, like the page markers. The index can list zero items.
 
-```markdown
-## Scholarly papers
+- `table-01.md` holds a table and its caption, if present.
+- `figure-01.jpeg` keeps the image format. `figure-01.caption.md` holds its caption.
+- `figure-p00-1.jpeg` uses the page marker and position when there's no usable figure number.
 
-Before web search or PDF retrieval for a scholarly paper, technical article, DOI, arXiv ID, or citation-key lookup, use the `paper-library` skill and search the configured local catalog. Fall back normally when `paper-extract`, `PAPER_EXTRACT_CONFIG`, or a usable local match is absent.
-```
+This command works from the converted paper. If a table is missing, compare the converted paper with the PDF before rerunning extraction.
 
-## Card Prompts
+</details>
 
-The packaged prompt produces a generic card with one to six distinct tags from its controlled vocabulary. Choose only tags that describe the paper; one accurate tag is sufficient.
+<a name="cards"></a>
 
-To tailor the final synthesis section without changing the card schema, provide a UTF-8 research-context file:
+<details>
+<summary><code>card</code> Summarize converted papers with sources</summary>
+
+`paper-extract card [--out DIR] [--model ID] [--context FILE | --prompt FILE] [--force]` requires `OPENROUTER_API_KEY`. It makes a paid request for each converted paper that needs a card for that model. There is no approval prompt.
 
 ```bash
 paper-extract card --context research-focus.md
 ```
 
-The file's text is inserted literally. Braces, Markdown fences, and pagination-shaped text are not interpreted.
+- `--out DIR` reads and writes under `papers/md` by default.
+- `--model ID` selects an OpenRouter model. The default is in [Setup and configuration](#setup-and-configuration).
+- `--context FILE` inserts your research interests into the [packaged prompt](src/paper_extract/prompts/card.md) for the “Reusable for My Research” section.
+- `--prompt FILE` replaces the whole prompt. Keep the required headings, `Source:` lines and one to six distinct tags from the prompt's list. Both file options require nonempty UTF-8 text. Choose only one.
+- `--force` requests and replaces existing cards for the selected model, even if only the prompt changed.
 
-To replace the complete system prompt, use:
+A card such as `example-card-gemini-2.5-flash.md` sits beside the converted paper. Use its `Source:` lines to check claims against the PDF. The tool checks the format, not whether a claim is true. Run `paper-extract index` after adding cards.
+
+</details>
+
+### Find papers
+
+<details>
+<summary><code>index</code> Rebuild the local catalog</summary>
 
 ```bash
-paper-extract card --prompt card-prompt.md
+paper-extract index
 ```
 
-`--prompt` and `--context` are mutually exclusive. Their TOML equivalents are `[card].prompt` and `[card].context`. Files must be regular, non-empty UTF-8 files. A full override is read unchanged and receives no interpolation or appended context.
+There are no command-specific options. `index` reads manifests and recognizable older folders under `paths.out` and replaces `paths.catalog` if the records changed. Run it after standalone commands or if the catalog is missing or invalid. Use the machine with the converted papers, not one with only a copy of the catalog.
 
-## Local and cloud boundaries
+`sync` updates the catalog itself. `search` and `list` only read it. Neither checks whether the source PDFs have changed since the last sync.
 
-When `[zotero]` is enabled, `sync` discovers papers through Zotero 10's local HTTP API and reads validated Zotero-managed PDFs in place. It does not send discovery requests or PDFs through Zotero's service or change Zotero records. Zotero's own synchronization settings are independent of paper-extract.
+</details>
 
-The default worker runs locally in the CLI process. PDF conversion runs marker on that machine, with one reusable converter per approved batch. When conversion cleanup is enabled, marker can send selected text blocks or page crops to the configured OpenRouter model. Card generation sends the complete converted paper Markdown to the selected model. Result harvesting, catalog indexing, search, and listing remain local. `sync --dry-run` reports the exact batch before approval; local mode makes no SSH connection and starts no persistent service.
+<details>
+<summary><code>search</code> Find papers by metadata</summary>
 
-In remote mode, discovery, approval, publication, catalog generation, and all Zotero access remain on the coordinator. The worker receives only approved content-addressed PDFs, prompt snapshots, jobs, and discovery provenance. Conversion and card credentials stay in the worker environment; they are never copied from the coordinator or written into a manifest. SSH supplies connection details through the user's existing configuration.
+`paper-extract search QUERY [--field FIELD] [--json]` searches metadata, not the full text. Without `--field`, it searches all fields. Exact matches come before prefixes, then partial matches.
 
-## Output
+```bash
+paper-extract search '10.1098/rsta.2020.0069' --field doi --json
+```
+
+Fields: `doi`, `arxiv`, `citation-key`, `zotero-key`, `title`, `author`, `venue`, `tag`, `year`. The DOI example needs a catalog record with that DOI, such as one from Zotero.
+
+The default output points to a card when available, otherwise to the converted paper. `--json` returns an array of matches with `score`, `matched_fields` and `record`. Lower scores rank first. No matches gives `[]`.
+
+Check `record.state.converted` and `record.artifacts.markdown` before reading. Paths in `record.artifacts` are absolute. `preferred_card` favors the configured card model when available. `results` lists the extracted files.
+
+| State | Meaning |
+|---|---|
+| `ready` | No issues recorded. |
+| `inactive` | The last full sync no longer found this source. |
+| `source-unavailable` | The source PDF wasn't available. A previous conversion can still be readable. |
+| `stale` | The PDF changed. The converted paper may be out of date. |
+| `unresolved` | A source or file is missing or invalid. A manual PDF without a card can still have a usable converted paper. |
+
+</details>
+
+<details>
+<summary><code>list</code> Export the catalog</summary>
+
+`paper-extract list [--format human|jsonl|tsv]` lists every record. The default is `human`, as in `search`.
+
+```bash
+paper-extract list --format tsv
+```
+
+`jsonl` writes one JSON record per line with resolved paths. `tsv` writes tab-separated rows without a header: folder, preview path (card or converted paper), title, authors, year, venue, identifiers, citation key and state.
+
+</details>
+
+<a name="search-skill"></a>
+
+<details>
+<summary>Install the <code>paper-library</code> search skill</summary>
+
+Use the [skill](.claude/skills/paper-library/SKILL.md) with an existing catalog. Zotero is optional. In the folder where you ran `index`, create an empty `paper-extract.toml` if you used the default paths. Otherwise use the config that built the catalog.
+
+```bash
+touch paper-extract.toml
+export PAPER_EXTRACT_CONFIG="$PWD/paper-extract.toml"
+paper-extract list
+```
+
+Set `PAPER_EXTRACT_CONFIG` in the environment that launches your agent. Keep a clone of the repository for the skill. Skip the clone if you already have one. From the clone, create only the links you need.
+
+```bash
+git clone https://github.com/adbX/paper-extract.git
+cd paper-extract
+mkdir -p "$HOME/.claude/skills" "$HOME/.agents/skills"
+ln -s "$PWD/.claude/skills/paper-library" "$HOME/.claude/skills/paper-library"
+ln -s "$HOME/.claude/skills/paper-library" "$HOME/.agents/skills/paper-library"
+```
+
+Claude Code and OpenCode can read the first location. Codex and OMP use the second. Add this instruction to your agent's project or global rules:
 
 ```text
-paper-library.jsonl
-papers/
-├── pdfs/
-└── md/
-    └── <paper>/
-        ├── <paper>.md
-        ├── <paper>-card-<model>.md
-        ├── <paper>_meta.json
-        ├── <paper>_manifest.json
-        └── results/
+Use the paper-library skill to search the local catalog before looking
+for a paper online. If the tool, config or converted paper is missing,
+use your usual search. Don't update the catalog or generate cards unless asked.
 ```
 
-The portable `<paper>_manifest.json` is the single durable paper-to-artifact authority. It stores server-independent Zotero library and item identity, the selected attachment key, the processed PDF content hash, conversion and card provenance, and every artifact's relative path, size, and SHA-256. It excludes absolute paths, enclosure URIs, device numbers, and inode numbers. Local Zotero server and item versions appear only as discovery provenance and never participate in canonical identity.
+</details>
 
-Approved local work is staged under `<out>/.paper-extract-work/<job-id>/`, on the same filesystem as publication. The content-derived job freezes the document, stages, conversion recipe, card model, prompt hash, and request settings. Input bytes are verified before processing, and the full conversion, card, results, manifest, and references must validate before an atomic publish. `--no-card` or `--no-results` leaves useful work only in the hidden checkpoint until a later approved sync supplies the missing stage.
+### Update a collection
 
-A card response is written to its checkpoint before validation. A malformed response leaves the conversion and exact response available for recovery; the next dry run discloses the paid retry, and a fresh prompt approval or `--yes` authorizes one new request. Successful publication removes the checkpoint and raw response. A failed refresh keeps the previous complete bundle in place and marks it stale until its validated replacement publishes.
+<details>
+<summary><code>sync</code> Preview or apply changes</summary>
 
-Remote coordinator receipts and recoverable imports live under `<out>/.paper-extract-coordinator/`. Accepted contract files remain there without duplicate PDF objects. Downloads, prior bundles, and publication journals stay hidden until the import either succeeds or requires conflict resolution. The worker independently retains its queue, exact PDF and prompt objects, checkpoints, responses, complete bundles, acceptance receipts, and delivery receipts under its configured workspace.
-
-Existing v1 `<paper>_paper.json` files are machine-local migration evidence, not a second active identity store. Check them against current item identity, attachment choice, PDF bytes, and bundle files without writing or making model calls:
+`paper-extract sync [options]` checks the input folder and, if [configured](#zotero-setup), your Zotero library. If both contain an identical PDF, it prefers Zotero. A full sync marks sources it no longer finds inactive without deleting their files.
 
 ```bash
-paper-extract --config paper-extract.toml migration-check
-paper-extract --config paper-extract.toml migration-check --paper PAPER_SLUG
+paper-extract sync --dry-run --source-id manual:papers/pdfs/example.pdf
 ```
 
-The checker accepts unavailable historical card request fields as `legacy-observed` provenance while requiring exact source and artifact evidence. It never creates a manifest. Adopt one ready bundle with a separate explicit write:
+Check `paid-cards`, cleanup settings and any retries. A normal `sync` asks before processing. It converts new PDFs, adds missing cards and extracts missing tables and figures. Paid steps use the [OpenRouter settings](#setup-and-configuration). Use `--dry-run` if you don't want any changes to files or the catalog.
+
+| Option | Effect |
+|---|---|
+| `--dry-run` | Show the work without writing, loading models or making paid calls. Remote mode can check earlier batches over SSH. |
+| `--source-id ID` | Limit work to an exact identifier. Repeat for multiple papers. A Zotero ID looks like `zotero:user:123:ABCD1234`. The scan still checks Zotero. Unselected sources keep their state. |
+| `--refresh-changed` | Replace stale files only after the new conversion, card and extracted files pass validation. |
+| `--no-card` | Skip cards. This does **not** turn off paid conversion cleanup. |
+| `--no-results` | Skip table and figure extraction. |
+| `--yes` | Approve this run's processing, including paid calls, without prompting. Required for unattended processing. |
+| `--execution local` | Run here, even if the config names a worker. No SSH connection. |
+| `--execution remote` | Use the [configured worker](#run-on-another-machine). Never fall back to local processing. |
+| `--wait` | Follow a new remote batch and collect files as they become ready. Incompatible with `--dry-run`. |
+| `--fetch-only` | Collect ready remote files without discovering papers or submitting work. Don't combine with preview, processing, approval, scope or wait options. |
+| `--batch ID` | With `--fetch-only`, collect just this batch. Otherwise collection covers all known batches. |
+
+`sync` makes a new paper's folder visible only when the converted paper, card and `results/INDEX.md` are all ready. Skipping a step can leave work under `paths.out/.paper-extract-work/` until a later sync finishes it. For visible files without cards, use [the standalone commands](#try-one-pdf).
+
+Paid requests don't retry automatically. If a step fails or the provider's response is uncertain, preview again before approving another attempt. A failed refresh leaves the previous files in place.
+
+</details>
+
+<details>
+<summary><code>select-attachment</code> Pick a Zotero PDF</summary>
+
+For `multiple-pdf-candidates`, supply the parent item's key first and the PDF attachment's key second. Replace the example keys with yours.
 
 ```bash
-paper-extract --config paper-extract.toml migration-adopt --paper PAPER_SLUG
+paper-extract --config paper-extract.toml select-attachment ABCD1234 EFGH5678
 ```
 
-Adoption repeats every check and atomically writes only the portable manifest. Rebuild the catalog separately after reviewing the adopted bundle.
+This checks both keys against Zotero and saves your choice in `attachment_selections`, not in Zotero. If that PDF becomes unavailable, `sync` reports the item as unresolved rather than choosing another PDF.
 
-The public repository ignores everything under `papers/`, the default generated catalog, local configuration, prompt and context files, legacy per-paper state, and interrupted transaction files because they are user data or can contain local paths.
+</details>
 
-## Development
+### Run on another machine
 
-From a clone of this repository, install the locked dependencies and run the public tests. No API keys, Zotero session, model requests, or SSH worker are needed:
+<details>
+<summary>Set up SSH, submit a batch and collect the files</summary>
+
+The computer with your PDFs is the coordinator. It handles Zotero, approval and the catalog. The worker receives the approved PDFs, prompts and job metadata over SSH. It keeps copies of the inputs and output. Use a machine you trust.
+
+Install the same `paper-extract` revision and Marker version on both computers, plus OpenSSH and rsync 3 with `--protect-args`. Only the coordinator needs the Zotero extra. Check that SSH works without a prompt. On the coordinator, add this to `paper-extract.toml`, replacing the host and worker folder:
+
+```toml
+[execution]
+mode = "remote"
+
+[execution.remote]
+ssh_host = "paper-worker"
+workspace = "/srv/paper-extract"
+```
+
+Use an absolute folder writable by the SSH and worker accounts. If the SSH session can't find the commands, set `executable` and `rsync_path` to their absolute paths on the worker.
+
+Start [one runner](#worker-run) on the worker. Preview on the coordinator. To send the batch, run the second command and approve the jobs it lists:
+
+```bash
+paper-extract --config paper-extract.toml sync --dry-run
+paper-extract --config paper-extract.toml sync
+```
+
+Once the worker accepts the batch, you can disconnect. Use the returned batch ID in place of `BATCH`:
+
+```bash
+paper-extract --config paper-extract.toml status --batch BATCH
+paper-extract --config paper-extract.toml sync --fetch-only --batch BATCH
+```
+
+A later remote `sync` collects ready files before proposing new work. Collection verifies each paper's files, updates the catalog and confirms delivery. It can restore missing files but won't overwrite local edits. On conflict, compare the paper's folder with the download under `.paper-extract-coordinator/imports/` in the output folder. Preserve your changes separately before restoring the expected files and collecting again.
+
+If the worker lacks a previous local conversion needed for a card or table extraction, finish that paper with `--execution local`.
+
+</details>
+
+<details>
+<summary><code>status</code> Check a remote batch from the coordinator</summary>
+
+`paper-extract status --batch ID [--json]` requires a remote profile. It reads the worker's counts without scanning sources or downloading files. Add `--json` for individual jobs and their IDs.
+
+```bash
+paper-extract --config paper-extract.toml status --batch BATCH --json
+```
+
+`queued` and `running` mean work remains. Collect `ready` files. For `incomplete`, check skipped stages. For `failed` or `uncertain`, inspect the job before approving a retry.
+
+</details>
+
+<a name="worker-run"></a>
+
+<details>
+<summary><code>worker run</code> Process queued jobs</summary>
+
+`paper-extract worker run --workspace DIR [--once] [--poll-seconds N]` runs one process per workspace. Submission doesn't start it. For the example, create a readable `/srv/paper-extract/worker.toml` on the worker. It can be empty. Put credentials for paid work in the worker's environment or `/srv/paper-extract/.env`.
+
+```bash
+paper-extract --config /srv/paper-extract/worker.toml worker run --workspace /srv/paper-extract
+```
+
+Leave it running or use a service manager. `--poll-seconds` sets the idle interval to a positive number of seconds, default `2`. `--once` processes the queue and exits. It can make paid calls. Stop the existing runner before starting another.
+
+</details>
+
+<details>
+<summary><code>worker inspect</code> Read the queue</summary>
+
+`paper-extract worker inspect --workspace DIR [--batch ID] [--json]` shows all batches unless you name one. It doesn't change the queue. `--json` prints compact JSON instead of indented JSON.
+
+```bash
+paper-extract worker inspect --workspace /srv/paper-extract --batch BATCH --json
+```
+
+</details>
+
+<details>
+<summary><code>worker revalidate-card</code> Recheck a saved response</summary>
+
+If a card failed validation and the validation rules have changed, stop the runner while idle. Use the failed job's ID, not the batch ID.
+
+```bash
+paper-extract worker revalidate-card --workspace /srv/paper-extract --job JOB_ID
+```
+
+This rechecks the saved response against the original prompt and conversion. Restart the runner. If the job is ready, collect it with `sync --fetch-only`. An invalid response stays on the worker.
+
+</details>
+
+<details>
+<summary><code>worker accept</code> Queue a batch</summary>
+
+The coordinator runs this over SSH after uploading the batch. Both paths are on the worker. Don't run it to check status: acceptance lets the runner start paid work.
+
+```bash
+paper-extract worker accept --workspace /srv/paper-extract --batch-dir /srv/paper-extract/incoming/BATCH
+```
+
+The worker checks the whole batch before queuing any jobs and prints a JSON receipt. Accepting the same batch again doesn't duplicate jobs.
+
+</details>
+
+<details>
+<summary><code>worker acknowledge</code> Record delivery</summary>
+
+The coordinator sends a delivery receipt on standard input after collecting a paper. The worker records it and returns the receipt without deleting the files. The equivalent command with a saved receipt is:
+
+```bash
+paper-extract worker acknowledge --workspace /srv/paper-extract < delivery.json
+```
+
+</details>
+
+### Adopt older files
+
+<details>
+<summary><code>migration-check</code> Check older folders without changing them</summary>
+
+`paper-extract migration-check [--paper SLUG]` checks folders with a `_paper.json` file but no `_manifest.json`. Omit `--paper` to check all of them. `SLUG` is the paper's folder name.
+
+```bash
+paper-extract --config paper-extract.toml migration-check --paper example
+```
+
+The check compares the current source, selected PDF and files with the old record. It prints `READY` or `BLOCKED` with the reasons. It makes no model requests and exits with status `1` if any folder is blocked.
+
+</details>
+
+<details>
+<summary><code>migration-adopt</code> Write a manifest for one verified folder</summary>
+
+For a folder marked `READY`, pass its name with `--paper`. Adoption repeats the checks and writes only the manifest. Rebuild the catalog separately.
+
+```bash
+paper-extract --config paper-extract.toml migration-adopt --paper example
+paper-extract --config paper-extract.toml index
+```
+
+</details>
+
+<details>
+<summary>Run the tests from a clone</summary>
+
+The tests don't need an API key, a running Zotero instance or an SSH worker.
 
 ```bash
 uv sync --locked --python 3.13 --extra zotero
 uv run --locked --extra zotero pytest
 ```
 
-## License
+</details>
 
-[Apache-2.0](LICENSE). marker is licensed separately: its code uses Apache-2.0 and its model weights have their own licenses.
+`paper-extract` uses the [Apache License 2.0](LICENSE). [Marker](https://github.com/datalab-to/marker) licenses its code and model weights separately.
