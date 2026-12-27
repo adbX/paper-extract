@@ -277,6 +277,88 @@ def test_card_request_and_skip_behavior(
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize(
+    ("force", "planned", "other", "skipped"),
+    [(False, 1, 1, 2), (True, 3, 2, 0)],
+)
+def test_retired_model_reports_cost_before_stopping(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    force: bool,
+    planned: int,
+    other: int,
+    skipped: int,
+) -> None:
+    import httpx
+    from openai import OpenAI
+
+    from paper_extract import main
+
+    cards = {"a": ("old", "older"), "b": ("gone",), "c": ("gone", "old")}
+    for slug, models in cards.items():
+        folder = tmp_path / slug
+        folder.mkdir()
+        (folder / f"{slug}.md").write_text(slug)
+        for model in models:
+            (folder / f"{slug}-card-{model}.md").write_text("curated")
+
+    requests = []
+
+    def reject(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        message = (
+            "provider/gone is no longer available on OpenRouter: "
+            "no provider serves this model anymore. "
+            "See available models at https://openrouter.ai/models"
+        )
+        return httpx.Response(404, json={"error": {"code": 404, "message": message}})
+
+    config = tmp_path / "test.toml"
+    config.write_text('[card]\nmodel = "provider/other"\n')
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    args = ["--config", str(config), "card", "--out", str(tmp_path)]
+    args.extend(["--model", "provider/gone"])
+    if force:
+        args.append("--force")
+    transport = httpx.MockTransport(reject)
+    with OpenAI(api_key="test-key", http_client=httpx.Client(transport=transport)) as client:
+        monkeypatch.setattr(card, "create_client", lambda *_: client)
+        with pytest.raises(SystemExit) as error:
+            main(args)
+
+    assert error.value.code == 1
+    assert len(requests) == 1
+    output = " ".join(capsys.readouterr().out.split())
+    assert f"Planned paid requests: {planned} with provider/gone" in output
+    assert f"Papers with a card from another model: {other}" in output
+    assert "FAILED a: OpenRouter no longer serves provider/gone" in output
+    assert "[card].model" in output and "card --model" in output
+    assert f"skipped={skipped} failed=1 model-skipped={planned - 1}" in output
+    assert (tmp_path / "c" / "c-card-gone.md").read_text() == "curated"
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["No endpoints found matching your data policy", "Route not found"],
+)
+def test_other_provider_404s_remain_per_paper_errors(message: str) -> None:
+    import httpx
+    from openai import NotFoundError, OpenAI
+
+    def reject(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"error": {"message": message}})
+
+    transport = httpx.MockTransport(reject)
+    with (
+        OpenAI(api_key="test-key", http_client=httpx.Client(transport=transport)) as client,
+        pytest.raises(NotFoundError, match=message),
+    ):
+        card.request_completion(
+            client, model="provider/model", prompt="prompt", markdown="paper"
+        )
+
+
 def test_generate_one_reuses_injected_client_and_propagates_failure(
     tmp_path: Path,
 ) -> None:

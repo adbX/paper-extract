@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Switch the default card model from Gemini 2.5 Flash to Gemini 3.8 Flash. OpenRouter no longer serves the old model. `sync` keeps existing cards. The catalog can still point to an older card. Standalone `card` can request a second paid card for each paper missing one from the new model, even without `--force`.
+- Show planned paid requests before `card` starts. If no provider serves the card model, `card` and local `sync` skip later papers that need it, report the count and exit with an error.
 - Fix PDF conversion on new installs by keeping PyTorch below 2.16. Marker still needs `torch.jit.script`, which PyTorch removed in 2.16.
 
 ## 0.2.0 (2026-11-29)

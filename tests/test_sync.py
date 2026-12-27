@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from rich.console import Console
 
-from paper_extract import sync
+from paper_extract import card, sync
 from paper_extract.catalog import AttachmentState, Bibliography
 from paper_extract.manifest import load_manifest, manifest_path
 from paper_extract.config import load_config
@@ -781,6 +781,87 @@ def test_skipped_card_retains_hidden_conversion_then_resumes_without_reconversio
     assert not tuple(checkpoint_root.iterdir())
 
 
+@pytest.mark.parametrize("same_model", [True, False])
+def test_unavailable_card_model_skips_only_jobs_needing_new_requests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    same_model: bool,
+) -> None:
+    config, pdfs = configured_workspace(tmp_path)
+    assert config.source is not None
+    config.source.write_text('[card]\nmodel = "provider/retired"\n')
+    retired = load_config(str(config.source))
+    original = retired if same_model else config
+    out = Path(config.paths.out)
+    conversions = []
+    requests = []
+
+    def convert(
+        converter: object, source: Path, destination: Path, slug: str
+    ) -> ConversionArtifacts:
+        conversions.append(slug)
+        return fake_conversion(converter, source, destination, slug)
+
+    def request(_client: object, *, model: str, **_kwargs: object) -> object:
+        requests.append(model)
+        if len(requests) > 1 and model == retired.card.model:
+            raise card.CardModelUnavailable("Set [card].model to an available model.")
+        return {"choices": [{"message": {"content": VALID_CARD}}]}
+
+    def interrupt(*_args: object, **_kwargs: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("paper_extract.worker.convert_one", convert)
+    monkeypatch.setattr("paper_extract.convert.create_converter", lambda *_: object())
+    monkeypatch.setattr(card, "create_client", lambda *_: object())
+    monkeypatch.setattr(card, "request_completion", request)
+    options = {
+        "refresh_changed": False,
+        "generate_cards": True,
+        "harvest_results": True,
+        "api_key": "key",
+        "card_base_url": "https://example.invalid",
+    }
+    # Interrupt between saving the response and validating it.
+    (pdfs / "Saved.pdf").write_bytes(b"saved")
+    with monkeypatch.context() as patch:
+        patch.setattr(card, "publish_completion", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            sync.run(original, dry_run=False, yes=True, **options)
+    (pdfs / "First.pdf").write_bytes(b"first")
+    (pdfs / "Next.pdf").write_bytes(b"next")
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as error:
+        sync.run(retired, dry_run=False, yes=True, **options)
+    assert error.value.code == 1
+    output = " ".join(capsys.readouterr().out.split())
+    assert "FAILED first:" in output and "[card].model" in output
+    assert "card --model" not in output
+    assert f"failed=1 model-skipped={1 if same_model else 2}" in output
+    assert conversions == ["saved", "first"]
+    assert requests == [original.card.model, retired.card.model]
+    assert not (out / "next").exists()
+    assert (out / "saved" / "results" / "INDEX.md").is_file() is same_model
+    assert ("saved.md" in Path(config.paths.catalog).read_text()) is same_model
+
+    # Resuming needs a new card for First but only Next needs conversion.
+    sync.run(config, dry_run=True, **options)
+    preview = capsys.readouterr().out
+    assert "paid-cards=2" in preview and "convert=1" in preview
+    sync.run(config, dry_run=False, yes=True, **options)
+    assert conversions == ["saved", "first", "next"]
+    assert requests == [
+        original.card.model,
+        retired.card.model,
+        config.card.model,
+        config.card.model,
+    ]
+    assert (out / "saved" / "results" / "INDEX.md").is_file()
+    assert (out / "first" / "first.md").is_file()
+    assert not tuple((out / ".paper-extract-work").iterdir())
+
+
 def test_invalid_card_response_is_retained_and_retry_is_reapproved(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -839,7 +920,7 @@ def test_invalid_card_response_is_retained_and_retry_is_reapproved(
 
     assert conversions == 1
     assert requests == 2
-    assert (out_dir / "paper" / "paper-card-gemini-2.5-flash.md").is_file()
+    assert card.card_path(out_dir / "paper", "paper", config.card.model).is_file()
     assert not tuple(checkpoint_root.iterdir())
 
 
