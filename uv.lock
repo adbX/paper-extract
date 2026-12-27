@@ -1106,6 +1106,7 @@ dependencies = [
     { name = "pyyaml" },
     { name = "rich" },
     { name = "six" },
+    { name = "torch" },
 ]
 
 [package.optional-dependencies]
@@ -1126,6 +1127,7 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "rich", specifier = ">=13" },
     { name = "six", specifier = ">=1.17" },
+    { name = "torch", specifier = "<2.16" },
     { name = "zotmd", marker = "extra == 'zotero'", specifier = ">=0.6,<0.7" },
 ]
 provides-extras = ["zotero"]

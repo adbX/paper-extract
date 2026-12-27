@@ -21,9 +21,7 @@ paper-library.jsonl
 Install with [uv](https://docs.astral.sh/uv/). You don't need an API key or Zotero for this example.
 
 ```bash
-uv tool install --python 3.13 \
-  --with torch==2.12.1 --with torchvision==0.27.1 \
-  'git+https://github.com/adbX/paper-extract.git'
+uv tool install --python 3.13 'git+https://github.com/adbX/paper-extract.git'
 ```
 
 In an empty folder, start a new Bash session and copy in one PDF. Replace `/path/to/paper.pdf` with its path.
@@ -133,7 +131,7 @@ The config file's folder is the starting point for relative paths in TOML and fo
 <details>
 <summary>Python, Marker and OpenRouter</summary>
 
-The package requires Python 3.13 or later. Both install commands use the PyTorch and torchvision versions in [uv.lock](uv.lock). With PyTorch 2.16.0, Marker's layout engine fails because `torch.jit.script` is missing. If you see this error, reinstall using the [base](#try-one-pdf) or [Zotero](#zotero-setup) command with both `--with` options.
+The package requires Python 3.13 or later. If an older installation reports that `torch.jit.script` is missing, add `--reinstall` to the [base](#try-one-pdf) or [Zotero](#zotero-setup) install command and run it again.
 
 Marker 2.0.0 reuses weights in `~/.cache/huggingface`. On Apple Silicon, install `llama.cpp` if you use Marker's vision model:
 
@@ -162,7 +160,6 @@ Install this variant instead of the base command. It includes [ZotMD](https://gi
 
 ```bash
 uv tool install --python 3.13 \
-  --with torch==2.12.1 --with torchvision==0.27.1 \
   'paper-extract[zotero] @ git+https://github.com/adbX/paper-extract.git'
 ```
 

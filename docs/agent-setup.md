@@ -20,13 +20,11 @@ If `paper-extract` is already available, use `paper-extract --help` and `paper-e
 If it is missing, explain that [uv](https://docs.astral.sh/uv/) will install the command from GitHub with Python 3.13. Check `command -v uv` first. If uv is missing, help the user install it with their permission. Confirm before installing software.
 
 ```bash
-uv tool install --python 3.13 \
-  --with torch==2.12.1 --with torchvision==0.27.1 \
-  'git+https://github.com/adbX/paper-extract.git'
+uv tool install --python 3.13 'git+https://github.com/adbX/paper-extract.git'
 paper-extract --help
 ```
 
-Keep both `--with` options. With PyTorch 2.16.0 the layout engine fails because `torch.jit.script` is missing. If an existing installation fails this way, explain the version conflict and ask before reinstalling.
+If an older installation reports that `torch.jit.script` is missing, explain the PyTorch version conflict and ask before reinstalling with `--reinstall`. Keep the `zotero` extra if the user has it.
 
 Tell the user that the first conversion downloads several gigabytes of model weights unless they are already cached. Confirm they want to proceed before starting the download.
 
