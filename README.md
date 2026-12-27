@@ -345,6 +345,8 @@ paper-extract sync --dry-run --source-id manual:papers/pdfs/example.pdf
 
 Check `paid-cards`, cleanup settings and any retries. A normal `sync` asks before processing. It converts new PDFs, adds missing cards and extracts missing tables and figures. Paid steps use the [OpenRouter settings](#setup-and-configuration). Use `--dry-run` if you don't want any changes to files or the catalog.
 
+During local `sync`, `[3/7] lee-2025` identifies the third of seven approved jobs. Each progress line names the paper and step. Each attempted job ends with its outcome and elapsed time. `CHECKPOINTED` means the work is saved but the paper isn't ready to publish.
+
 | Option | Effect |
 |---|---|
 | `--dry-run` | Show the work without writing, loading models or making paid calls. Remote mode can check earlier batches over SSH. |

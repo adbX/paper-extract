@@ -519,6 +519,7 @@ def test_sync_dry_run_reports_paid_work_without_writing_or_loading_models(
     assert "convert=1" in output
     assert "paid-cards=1" in output
     assert "results=1" in output
+    assert "Loading Marker" not in output and "[1/1]" not in output
     assert not (tmp_path / "papers" / "md").exists()
     assert not (tmp_path / "paper-library.jsonl").exists()
 
@@ -586,6 +587,16 @@ def test_sync_runs_local_pipeline_and_reuses_complete_output(
     assert (paper_dir / "paper.md").is_file()
     assert (paper_dir / "results" / "INDEX.md").is_file()
     assert (tmp_path / "paper-library.jsonl").is_file()
+    output = capsys.readouterr().out
+    assert output.count("Loading Marker…") == 1
+    assert output.index("Loading Marker…") < output.index("[1/1] paper")
+    stages = [line for line in output.splitlines() if line.startswith("[1/1]")]
+    assert stages[:-1] == [
+        "[1/1] paper  Converting PDF…",
+        "[1/1] paper  Generating card…",
+        "[1/1] paper  Extracting tables and figures…",
+    ]
+    assert stages[-1].startswith("[1/1] paper  Published in ")
 
     monkeypatch.setattr(
         "paper_extract.convert.create_converter",
@@ -601,6 +612,8 @@ def test_sync_runs_local_pipeline_and_reuses_complete_output(
         card_base_url="https://example.invalid",
         yes=True,
     )
+    output = capsys.readouterr().out
+    assert "Loading Marker" not in output and "[1/" not in output
     assert config.source is not None
     config.source.write_text(
         '[convert]\nuse_llm = false\n\n[card]\nmodel = "provider/new"\n',
@@ -690,18 +703,26 @@ def test_source_id_scope_rejects_an_unknown_identity_before_writing(
     assert not (tmp_path / "papers" / "md").exists()
 
 
+@pytest.mark.parametrize(
+    ("interactive", "message"), [(False, "requires approval"), (True, "not approved")]
+)
 def test_sync_requires_explicit_batch_approval_before_processing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    interactive: bool,
+    message: str,
 ) -> None:
     config, pdfs = configured_workspace(tmp_path)
     (pdfs / "Paper.pdf").write_bytes(b"pdf")
-    monkeypatch.setattr(sync.sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    monkeypatch.setattr(sync.sys, "stdin", SimpleNamespace(isatty=lambda: interactive))
+    monkeypatch.setattr("builtins.input", lambda _: "n")
     monkeypatch.setattr(
         "paper_extract.convert.create_converter",
         lambda *_args: pytest.fail("Marker loaded before approval"),
     )
 
-    with pytest.raises(SystemExit, match="requires approval"):
+    with pytest.raises(SystemExit, match=message):
         sync.run(
             config,
             dry_run=False,
@@ -712,11 +733,15 @@ def test_sync_requires_explicit_batch_approval_before_processing(
             card_base_url="https://example.invalid",
         )
 
+    output = capsys.readouterr().out
+    assert "Loading Marker" not in output and "[1/1]" not in output
     assert not (tmp_path / "papers" / "md").exists()
 
 
 def test_skipped_card_retains_hidden_conversion_then_resumes_without_reconversion(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     config, pdfs = configured_workspace(tmp_path)
     (pdfs / "Paper.pdf").write_bytes(b"pdf")
@@ -748,6 +773,10 @@ def test_skipped_card_retains_hidden_conversion_then_resumes_without_reconversio
     checkpoint_root = out_dir / ".paper-extract-work"
     assert not (out_dir / "paper").exists()
     assert (next(checkpoint_root.iterdir()) / "bundle" / "paper.md").is_file()
+    output = capsys.readouterr().out
+    assert "[1/1] paper  Extracting tables and figures…" in output
+    assert "[1/1] paper  CHECKPOINTED in " in output
+    assert "Generating card" not in output and "Published in" not in output
 
     client = SimpleNamespace(
         chat=SimpleNamespace(
@@ -779,6 +808,74 @@ def test_skipped_card_retains_hidden_conversion_then_resumes_without_reconversio
     assert conversions == 1
     assert (out_dir / "paper" / "paper.md").is_file()
     assert not tuple(checkpoint_root.iterdir())
+    output = capsys.readouterr().out
+    assert "[1/1] paper  Generating card…" in output
+    assert "[1/1] paper  Published in " in output
+    assert "Loading Marker" not in output and "Converting PDF" not in output
+    assert "Extracting tables" not in output
+
+
+def test_failed_publication_recovers_outside_the_next_job_count(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config, pdfs = configured_workspace(tmp_path)
+    source = pdfs / "First.pdf"
+    source.write_bytes(b"first")
+    now = 100.0
+    monkeypatch.setattr(sync, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr("paper_extract.convert.create_converter", lambda *_: object())
+    monkeypatch.setattr(sync.worker, "convert_one", fake_conversion)
+    monkeypatch.setattr(card, "create_client", lambda *_: object())
+    monkeypatch.setattr(
+        card,
+        "request_completion",
+        lambda *args, **kwargs: {"choices": [{"message": {"content": VALID_CARD}}]},
+    )
+    options = {
+        "dry_run": False,
+        "yes": True,
+        "refresh_changed": False,
+        "card_base_url": "https://example.invalid",
+    }
+
+    def fail_publish(*_args: object) -> None:
+        nonlocal now
+        now += 102
+        raise OSError(f"cannot publish {source}")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync.worker, "publish_local", fail_publish)
+        sync.run(
+            config, generate_cards=True, harvest_results=True, api_key="key", **options
+        )
+    output = capsys.readouterr().out
+    assert "[1/1] first  FAILED after 1m 42s: cannot publish <source>" in output
+    assert "Published" not in output
+    assert "failed=1" in output
+
+    (pdfs / "Next.pdf").write_bytes(b"next")
+    publish = sync.worker.publish_local
+
+    def publish_with_warning(result: sync.worker.WorkerResult, destination: Path) -> str:
+        nonlocal now
+        publish(result, destination)
+        now += 2
+        return "cleanup [error]"
+
+    monkeypatch.setattr(sync.worker, "publish_local", publish_with_warning)
+    sync.run(
+        config, generate_cards=False, harvest_results=False, api_key=None, **options
+    )
+    output = capsys.readouterr().out
+    assert "Recovery: first  Published in 2s." in output
+    assert "Recovery: first  Could not remove the checkpoint: cleanup [error]" in output
+    assert "[1/1] next  Converting PDF…" in output
+    assert "[1/1] next  CHECKPOINTED in <1s." in output
+    assert "Generating card" not in output and "Extracting tables" not in output
+    assert "failed=0" in output
+    assert (Path(config.paths.out) / "first" / "first.md").is_file()
 
 
 @pytest.mark.parametrize("same_model", [True, False])
@@ -836,7 +933,15 @@ def test_unavailable_card_model_skips_only_jobs_needing_new_requests(
         sync.run(retired, dry_run=False, yes=True, **options)
     assert error.value.code == 1
     output = " ".join(capsys.readouterr().out.split())
-    assert "FAILED first:" in output and "[card].model" in output
+    assert "[1/3] first FAILED after" in output and "[card].model" in output
+    assert "[2/3] next SKIPPED: card model unavailable." in output
+    assert "[2/3] next Converting" not in output
+    if same_model:
+        assert "[3/3] saved Using saved card response…" in output
+        assert "[3/3] saved Generating card" not in output
+        assert "[3/3] saved Published in " in output
+    else:
+        assert "[3/3] saved SKIPPED: card model unavailable." in output
     assert "card --model" not in output
     assert f"failed=1 model-skipped={1 if same_model else 2}" in output
     assert conversions == ["saved", "first"]
